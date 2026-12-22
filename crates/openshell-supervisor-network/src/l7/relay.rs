@@ -1753,7 +1753,11 @@ where
                 return Ok(());
             }
         };
-        let Some(config) = select_l7_config_for_path(configs, &route_target) else {
+        let Some(config) = select_l7_config_for_request(
+            configs,
+            &route_target,
+            crate::l7::rest::request_is_websocket_upgrade(&req.raw_header),
+        ) else {
             let reason = "no L7 endpoint path matched request";
             let no_route = L7Decision::deny(reason, Vec::new());
             correlation.reject_inspection(403, HttpOutcome::Denied, None);
@@ -1941,6 +1945,7 @@ where
             jsonrpc_info = Some(inspected);
         }
         let request_info = L7RequestInfo {
+            is_websocket: crate::l7::rest::request_is_websocket_upgrade(&req.raw_header),
             action: req.action.clone(),
             target: redacted_target.clone(),
             query_params: req.query_params.clone(),
@@ -2329,11 +2334,17 @@ where
     }
 }
 
-pub(crate) fn select_l7_config_for_path<'a>(
+/// Select by path after excluding WebSocket endpoints from ordinary HTTP.
+/// Upgrades retain path precedence so a more specific inspector cannot be bypassed.
+pub(crate) fn select_l7_config_for_request<'a>(
     configs: &'a [L7EndpointConfig],
     path: &str,
+    is_websocket: bool,
 ) -> Option<&'a L7EndpointConfig> {
-    openshell_core::endpoint_path::select_most_specific(configs, path, |config| &config.path)
+    let candidates = configs
+        .iter()
+        .filter(|config| is_websocket || config.protocol != L7Protocol::Websocket);
+    openshell_core::endpoint_path::select_most_specific(candidates, path, |config| &config.path)
 }
 
 /// Firewall rule naming the connection's policy for an L7 record that no
@@ -2840,6 +2851,7 @@ where
         };
 
         let request_info = L7RequestInfo {
+            is_websocket: crate::l7::rest::request_is_websocket_upgrade(&req.raw_header),
             action: req.action.clone(),
             target: redacted_target.clone(),
             query_params: req.query_params.clone(),
@@ -3506,6 +3518,7 @@ where
         };
 
         let request_info = L7RequestInfo {
+            is_websocket: crate::l7::rest::request_is_websocket_upgrade(&req.raw_header),
             action: req.action.clone(),
             target: redacted_target.clone(),
             query_params: req.query_params.clone(),
@@ -3898,6 +3911,7 @@ where
         };
 
         let request_info = L7RequestInfo {
+            is_websocket: crate::l7::rest::request_is_websocket_upgrade(&req.raw_header),
             action: req.action.clone(),
             target: redacted_target.clone(),
             query_params: req.query_params.clone(),
@@ -4497,6 +4511,7 @@ fn jsonrpc_request_for_call(
     call: &crate::l7::jsonrpc::JsonRpcCallInfo,
 ) -> L7RequestInfo {
     L7RequestInfo {
+        is_websocket: request.is_websocket,
         action: request.action.clone(),
         target: request.target.clone(),
         query_params: request.query_params.clone(),
@@ -11109,6 +11124,7 @@ network_policies:
             ..Default::default()
         };
         let request = L7RequestInfo {
+            is_websocket: true,
             action: "WEBSOCKET_TEXT".into(),
             target: "/ws".into(),
             query_params: std::collections::HashMap::new(),
@@ -11213,6 +11229,7 @@ network_policies:
             ..Default::default()
         };
         let request = L7RequestInfo {
+            is_websocket: false,
             action: "POST".into(),
             target: "/rpc".into(),
             query_params: std::collections::HashMap::new(),
@@ -11280,6 +11297,7 @@ network_policies:
             ..Default::default()
         };
         let batch = |body: &[u8]| L7RequestInfo {
+            is_websocket: false,
             action: "POST".into(),
             target: "/rpc".into(),
             query_params: std::collections::HashMap::new(),
@@ -11314,6 +11332,7 @@ network_policies:
     #[test]
     fn jsonrpc_batch_error_after_denial_fails_only_where_errors_propagate() {
         let request = L7RequestInfo {
+            is_websocket: false,
             action: "POST".into(),
             target: "/rpc".into(),
             query_params: std::collections::HashMap::new(),
@@ -11388,6 +11407,7 @@ network_policies:
             ..Default::default()
         };
         let mut request = L7RequestInfo {
+            is_websocket: false,
             action: "POST".into(),
             target: "/rpc".into(),
             query_params: std::collections::HashMap::new(),
@@ -11517,6 +11537,7 @@ network_policies:
             ..Default::default()
         };
         let mut request = L7RequestInfo {
+            is_websocket: false,
             action: "POST".into(),
             target: "/rpc".into(),
             query_params: std::collections::HashMap::new(),
@@ -11585,6 +11606,7 @@ network_policies:
             ..Default::default()
         };
         let mut request = L7RequestInfo {
+            is_websocket: false,
             action: "POST".into(),
             target: "/mcp".into(),
             query_params: std::collections::HashMap::new(),
@@ -11850,7 +11872,9 @@ network_policies:
         assert_eq!(configs.len(), 2);
         if denied {
             assert_eq!(
-                select_l7_config_for_path(&configs, path).unwrap().path,
+                select_l7_config_for_request(&configs, path, false)
+                    .unwrap()
+                    .path,
                 selector
             );
         }
