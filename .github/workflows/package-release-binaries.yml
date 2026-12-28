@@ -88,7 +88,12 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x "raw/${BINARY}"
-          tar -czf "${ARTIFACT}.tar.gz" -C raw "${BINARY}"
+          if [[ "$BINARY" == openshell-conformance ]]; then
+            tar --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - -C raw "${BINARY}" |
+              gzip -n > "${ARTIFACT}.tar.gz"
+          else
+            tar -czf "${ARTIFACT}.tar.gz" -C raw "${BINARY}"
+          fi
 
       - name: Upload ${{ matrix.package }}
         if: *enabled

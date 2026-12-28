@@ -116,8 +116,8 @@ jobs:
           set -euo pipefail
           cd release
           if [[ "${{ steps.conformance.outcome }}" == success ]]; then
-            test -s openshell-conformance-x86_64-unknown-linux-musl.tar.gz
-            test -s openshell-conformance-aarch64-unknown-linux-musl.tar.gz
+            sha256sum openshell-conformance-{x86_64,aarch64}-unknown-linux-musl.tar.gz \
+              > openshell-conformance-checksums-sha256.txt
           fi
           sha256sum -- \
             openshell-x86_64-unknown-linux-musl.tar.gz \
@@ -406,7 +406,7 @@ jobs:
           path: release/
 
       # Installer-visible packages are uploaded only after images and the chart.
-      - name: Prune removed VM checksum asset
+      - name: Check existing release assets and prune removed VM checksum
         if: ${{ !inputs.is-prerelease }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
@@ -421,6 +421,16 @@ jobs:
                 return;
               }
               throw err;
+            }
+            // A partial upload must not mix archives and checksums from different builds.
+            const existing = release.data.assets.filter(a => a.name.startsWith('openshell-conformance-'));
+            if (existing.length > 0 && existing.length < 3) {
+              for (const asset of existing) {
+                const { stdout } = await exec.getExecOutput('sha256sum', [`release/${asset.name}`]);
+                if (asset.digest !== `sha256:${stdout.split(' ')[0]}`) {
+                  throw new Error(`${asset.name} differs; retry with the original release-assets artifact.`);
+                }
+              }
             }
             for (const asset of release.data.assets) {
               if (asset.name === 'openshell-driver-vm-checksums-sha256.txt') {
@@ -456,7 +466,7 @@ jobs:
           # A rerun uploads only missing assets and keeps published ones.
           overwrite_files: false
           files: |
-            ${{ needs.workloads.result == 'success' && 'release/openshell-conformance-*.tar.gz' || '' }}
+            ${{ needs.workloads.result == 'success' && 'release/openshell-conformance-*' || '' }}
             release/openshell-x86_64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-apple-darwin.tar.gz

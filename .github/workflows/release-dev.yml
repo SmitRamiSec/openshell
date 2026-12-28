@@ -327,8 +327,8 @@ jobs:
         run: |
           set -euo pipefail
           cd release
-          test -s openshell-conformance-x86_64-unknown-linux-musl.tar.gz
-          test -s openshell-conformance-aarch64-unknown-linux-musl.tar.gz
+          sha256sum openshell-conformance-{x86_64,aarch64}-unknown-linux-musl.tar.gz \
+            > openshell-conformance-checksums-sha256.txt
           sha256sum -- \
             openshell-x86_64-unknown-linux-musl.tar.gz \
             openshell-aarch64-unknown-linux-musl.tar.gz \
@@ -425,7 +425,7 @@ jobs:
             For desktop development installs, see [ai-openshell/desktop](https://github.com/ai-openshell/desktop).
 
           files: |
-            release/openshell-conformance-*.tar.gz
+            release/openshell-conformance-*
             release/openshell-x86_64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-apple-darwin.tar.gz

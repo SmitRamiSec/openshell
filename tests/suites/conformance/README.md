@@ -23,8 +23,23 @@ Use a disposable gateway configured with the compute driver you want to test,
 including an external driver. Tests create and delete sandboxes. Ask the
 operator for the gateway's OpenShell release tag or commit. Use `openshell`
 and `openshell-conformance` built for your test host from that revision.
-For Linux, download the matching CLI and `openshell-conformance` archives
-from [Releases](https://github.com/ai-openshell/openshell/releases).
+On Linux x86_64 or aarch64, use the GitHub CLI to download and verify both
+archives from [Releases](https://github.com/ai-openshell/openshell/releases).
+Run in a fresh directory with Bash and substitute the matching tag, or `dev`
+for the latest development build:
+
+```shell
+read -rp 'OpenShell release tag: ' tag
+target="$(uname -m)-unknown-linux-musl"
+gh release download "$tag" --repo ai-openshell/openshell \
+  --pattern "openshell-$target.tar.gz" --pattern openshell-checksums-sha256.txt \
+  --pattern "openshell-conformance-$target.tar.gz" --pattern openshell-conformance-checksums-sha256.txt &&
+  sha256sum --check --ignore-missing openshell{,-conformance}-checksums-sha256.txt &&
+  tar -xzf "openshell-$target.tar.gz" &&
+  tar -xzf "openshell-conformance-$target.tar.gz" &&
+  export PATH="$PWD:$PATH"
+```
+
 The driver needs access to the default sandbox image and the
 [Python workload](../../workload/README.md). Published programs select the
 GHCR image by release tag or full development SHA. For offline use or a
