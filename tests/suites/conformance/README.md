@@ -101,24 +101,30 @@ openshell-conformance nextest --test-threads 4
 openshell-conformance nextest -E 'test(cli_create_exec_list_delete)'
 ```
 
-The shortcut deletes its temporary workspace, including reports in nextest's
-default store. To keep JUnit reports or use older programs with
-`nextest-metadata` but no shortcut, keep the binary in place and run:
+To keep a JUnit report, set an absolute path in your nextest profile.
+Relative paths in the default store disappear with the temporary workspace.
+For example, from a writable results directory:
+
+```shell
+cat > conformance-nextest.toml <<EOF
+[profile.default.junit]
+path = "$PWD/results.xml"
+EOF
+openshell-conformance nextest --config-file "$PWD/conformance-nextest.toml" --test-threads 4
+```
+
+For older programs with `nextest-metadata` but no shortcut, use the same
+config file and keep the binary in place while running nextest:
 
 ```shell
 metadata=$(mktemp -d "$PWD/conformance.XXXXXXXX")
 openshell-conformance nextest-metadata "$metadata"
-cat > "$metadata/nextest.toml" <<'EOF'
-[profile.default.junit]
-path = "junit.xml"
-EOF
 cargo-nextest nextest run --cargo-metadata "$metadata/cargo-metadata.json" \
   --binaries-metadata "$metadata/binaries-metadata.json" \
-  --config-file "$metadata/nextest.toml"
+  --config-file "$PWD/conformance-nextest.toml"
 ```
 
-Copy `$metadata/target/nextest/default/junit.xml` before removing the
-metadata directory. From a source checkout, Cargo
+Remove the metadata directory when finished. From a source checkout, Cargo
 can build and run the same suite:
 
 ```shell

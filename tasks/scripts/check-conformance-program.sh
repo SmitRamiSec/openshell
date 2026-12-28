@@ -124,10 +124,15 @@ awk '{print $2}' "${work}/prebuilt" | sort | diff -u "${work}/program" -
     grep -Fq 'https://nexte.st/docs/installation/' missing
     grep -Fq 'openshell-conformance run' missing
 
+    # Use the guest profile with a local absolute report path.
+    sed "s|/var/tmp/openshell-tests/junit.xml|$PWD/junit.xml|" \
+        "${root}/tests/runner/src/program-nextest.toml" > nextest.toml
     status=0
     TMPDIR="$PWD/scratch" PATH="$(dirname "${nextest}"):/usr/bin:/bin" \
-        ./test-program nextest --test-threads 4 -E 'none()' --no-tests=fail || status=$?
+        ./test-program nextest --test-threads 4 -E 'none()' --no-tests=fail \
+        --config-file "$PWD/nextest.toml" --profile openshell || status=$?
     [[ $status == 4 ]] # nextest's no-tests-selected exit code
+    [[ -s junit.xml ]]
     status=0
     TMPDIR="$PWD/scratch" PATH="$(dirname "${nextest}"):/usr/bin:/bin" \
         ./test-program nextest -- --exact nonexistent || status=$?
