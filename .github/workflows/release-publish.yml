@@ -434,7 +434,11 @@ jobs:
             // A partial upload must not mix archives and checksums from different builds.
             const expected = ['x86_64-unknown-linux-musl.tar.gz', 'aarch64-unknown-linux-musl.tar.gz',
               'checksums-sha256.txt'].map(s => `openshell-conformance-${s}`);
-            const existing = assets.filter(a => a.state === 'uploaded' && expected.includes(a.name));
+            const existing = assets.filter(a => expected.includes(a.name));
+            const incomplete = existing.find(a => a.state !== 'uploaded');
+            if (incomplete) {
+              throw new Error(`Remove incomplete upload ${incomplete.name} from release ${release.id} before retrying.`);
+            }
             if (existing.length < expected.length) {
               for (const asset of existing) {
                 const { stdout } = await exec.getExecOutput('sha256sum', [`release/${asset.name}`]);
