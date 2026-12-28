@@ -1027,6 +1027,13 @@ impl KubernetesComputeConfig {
                 {
                     return Err("dedicated supervisors reserve port 5501 for readiness; choose another sandbox_runtime.boundary_port".into());
                 }
+                let app_listener = &self.sandbox_runtime.app_listener.common;
+                if self.sandbox_runtime.boundary_port == crate::sandbox_runtime::EGRESS_PROBE_PORT
+                    || (app_listener.enabled
+                        && app_listener.port == crate::sandbox_runtime::EGRESS_PROBE_PORT)
+                {
+                    return Err("dedicated supervisors reserve port 5504 to check NetworkPolicy enforcement; choose another sandbox_runtime.boundary_port or supervisor.app_listener.port".into());
+                }
                 Ok(())
             }
             Some(SupervisorTopology::Workspace) => {
@@ -1753,12 +1760,27 @@ mod tests {
     fn dedicated_boundary_cannot_use_readiness_port() {
         let mut config = KubernetesComputeConfig::default();
         assert!(config.validate_configuration().is_ok());
-        config.sandbox_runtime.boundary_port = crate::sandbox_runtime::CONTROL_HEALTH_PORT;
+        for port in [
+            crate::sandbox_runtime::CONTROL_HEALTH_PORT,
+            crate::sandbox_runtime::EGRESS_PROBE_PORT,
+        ] {
+            config.sandbox_runtime.boundary_port = port;
+            assert!(
+                config
+                    .validate_configuration()
+                    .unwrap_err()
+                    .contains(&port.to_string())
+            );
+        }
+
+        config.sandbox_runtime.boundary_port = 5500;
+        config.sandbox_runtime.app_listener.common.enabled = true;
+        config.sandbox_runtime.app_listener.common.port = crate::sandbox_runtime::EGRESS_PROBE_PORT;
         assert!(
             config
-                .validate_configuration()
+                .validate_supervisor_topology()
                 .unwrap_err()
-                .contains("5501")
+                .contains("5504")
         );
     }
 

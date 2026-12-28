@@ -102,6 +102,19 @@ pub const WORKSPACE_VALIDATION_ERROR_CONTEXT: &str = "image workspace validation
 pub const WORKSPACE_VALIDATION_FAILED_MESSAGE: &str =
     "OCI WorkingDir is not usable by the sandbox identity";
 
+/// Ready-condition reason when the network does not enforce the workload's
+/// egress policy, so the sandbox must not start.
+pub const CONDITION_NETWORK_POLICY_NOT_ENFORCED: &str = "NetworkPolicyNotEnforced";
+
+/// Supervisor exit status reserved for an unenforced workload egress policy.
+///
+/// The Kubernetes driver translates it into
+/// [`CONDITION_NETWORK_POLICY_NOT_ENFORCED`].
+pub const SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED: i32 = 79;
+
+/// Driver condition message for [`CONDITION_NETWORK_POLICY_NOT_ENFORCED`].
+pub const NETWORK_POLICY_NOT_ENFORCED_MESSAGE: &str = "The workload Pod reached a port that its NetworkPolicy must block. Enable NetworkPolicy enforcement in the cluster CNI, or remove a policy that allows this egress, then retry";
+
 /// Ready-condition reason when a container was terminated by an external signal.
 ///
 /// SIGKILL/SIGTERM (exit 137/143) is what a Podman/Docker machine or daemon

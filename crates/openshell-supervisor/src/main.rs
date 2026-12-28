@@ -291,6 +291,12 @@ struct Args {
     #[arg(long)]
     additional_ca_bundle: Option<String>,
 
+    /// This Pod's own IP. Set by a compute driver that relies on the cluster
+    /// network to block workload egress: the workload then starts only if its
+    /// Pod cannot reach a port here that its policy must block.
+    #[arg(long, env = openshell_core::sandbox_env::EGRESS_PROBE_IP)]
+    egress_probe_ip: Option<std::net::IpAddr>,
+
     /// Driver-selected AAAA handling for mediated policy DNS.
     #[arg(long, value_enum, default_value_t)]
     policy_dns_ipv6_egress: PolicyDnsIpv6EgressArg,
@@ -1021,6 +1027,7 @@ fn main() -> Result<()> {
                     ),
                     takeover: None,
                     supervisor_recovery_timeout_secs: None,
+                    egress_probe_ip: args.egress_probe_ip,
                     otlp_agent_endpoint: args.otlp_agent_endpoint.clone(),
                     otlp_agent_protocol: args.otlp_agent_protocol,
                 };
@@ -1202,9 +1209,22 @@ fn supervisor_resource_attributes(
 /// reserved status is reported as 1 instead. The gateway receives the
 /// workload's exact status separately.
 fn supervisor_exit(result: Result<i32>) -> Result<i32> {
-    use openshell_core::driver_utils::SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED;
+    use openshell_core::driver_utils::{
+        SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED, SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED,
+    };
     match result {
-        Ok(SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED) => Ok(1),
+        Ok(
+            SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED
+            | SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED,
+        ) => Ok(1),
+        Err(error)
+            if error
+                .downcast_ref::<openshell_supervisor::NetworkPolicyNotEnforced>()
+                .is_some() =>
+        {
+            error!(%error, "Refusing to start the workload");
+            Ok(SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED)
+        }
         Err(error)
             if error
                 .downcast_ref::<openshell_supervisor::WorkspaceValidationFailed>()
@@ -1384,6 +1404,21 @@ mod tests {
         );
         assert_eq!(supervisor_exit(Ok(0)).unwrap(), 0);
         assert_eq!(supervisor_exit(Ok(143)).unwrap(), 143);
+    }
+
+    #[test]
+    fn only_an_unenforced_network_policy_exits_with_its_reserved_status() {
+        use openshell_core::driver_utils::SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED;
+        let error = miette::Report::new(openshell_supervisor::NetworkPolicyNotEnforced);
+        assert_eq!(
+            supervisor_exit(Err(error)).expect("reserved exit status"),
+            SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED
+        );
+        // A workload's own exit with the reserved status is not a refusal.
+        assert_eq!(
+            supervisor_exit(Ok(SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED)).unwrap(),
+            1
+        );
     }
 
     #[test]

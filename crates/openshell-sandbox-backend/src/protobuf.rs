@@ -521,7 +521,12 @@ impl WireMessage for w::RequestEnvelope {
                     }
                 }),
             }),
-            W::Confirm => P::Confirm(p::Confirm {}),
+            W::Confirm { egress_probe } => P::Confirm(p::Confirm {
+                egress_probe: egress_probe.map(|probe| p::EgressProbe {
+                    allowed_address: probe.allowed.to_string(),
+                    forbidden_address: probe.forbidden.to_string(),
+                }),
+            }),
             W::StartAgent {
                 sandbox_id,
                 spec,
@@ -614,7 +619,17 @@ impl WireMessage for w::RequestEnvelope {
                     .map(whole_seconds)
                     .transpose()?,
             },
-            P::Confirm(_) => W::Confirm,
+            P::Confirm(v) => W::Confirm {
+                egress_probe: v
+                    .egress_probe
+                    .map(|probe| {
+                        Ok::<_, FrameError>(crate::egress_probe::EgressProbe {
+                            allowed: parse(&probe.allowed_address)?,
+                            forbidden: parse(&probe.forbidden_address)?,
+                        })
+                    })
+                    .transpose()?,
+            },
             P::StartAgent(v) => W::StartAgent {
                 sandbox_id: v.sandbox_id,
                 spec: w::AgentSpecWire::from_proto(required(v.spec)?)?,
@@ -1047,6 +1062,23 @@ mod tests {
         };
         resolved.process.as_mut().unwrap().start_time = None;
         assert!(w::BinaryIdentityWire::from_proto(missing_start).is_err());
+    }
+
+    #[test]
+    fn confirm_round_trips_its_egress_probe() {
+        for egress_probe in [
+            None,
+            Some(crate::egress_probe::EgressProbe {
+                allowed: "10.0.0.7:5500".parse().unwrap(),
+                forbidden: "[fd00::7]:5504".parse().unwrap(),
+            }),
+        ] {
+            let request =
+                w::RequestEnvelope::new(w::Request::Confirm { egress_probe }).expect("envelope");
+            let decoded = w::RequestEnvelope::from_proto(request.to_proto().expect("encode"))
+                .expect("decode");
+            assert!(decoded.request == request.request);
+        }
     }
 
     #[test]

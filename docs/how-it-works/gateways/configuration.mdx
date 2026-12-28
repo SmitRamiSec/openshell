@@ -1938,7 +1938,8 @@ gateway_pod_selector = { "app.kubernetes.io/name" = "openshell", "app.kubernetes
 
 [openshell.drivers.kubernetes.sandbox_runtime]
 # TLS-protected boundary listener reached only by the paired control pod.
-# Dedicated supervisors reserve 5501 for readiness.
+# Dedicated supervisors reserve 5501 for readiness and 5504 to check that the
+# cluster enforces NetworkPolicy.
 boundary_port = 5500
 ```
 

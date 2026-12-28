@@ -43,6 +43,8 @@ pub struct BackendServices {
     pub takeover: Option<openshell_sandbox_backend::BoundaryTakeover>,
     /// Recovery deadline (seconds) offered to the runtime at every attach.
     pub supervisor_recovery_timeout_secs: Option<u32>,
+    /// See [`crate::SandboxInstanceConfig::egress_probe_ip`].
+    pub egress_probe_ip: Option<std::net::IpAddr>,
 }
 
 /// Startup result; native payload decoding never reaches shared runtime
@@ -368,7 +370,8 @@ impl PreparedBackend for OpenShellLaunch {
         )
         .with_transport(self.transport)
         .with_attach_request_timeout(services.attach_request_timeout)
-        .with_recovery_timeout_secs(services.supervisor_recovery_timeout_secs);
+        .with_recovery_timeout_secs(services.supervisor_recovery_timeout_secs)
+        .with_egress_probe_ip(services.egress_probe_ip);
         if let Some(takeover) = services.takeover {
             backend = backend.with_takeover(takeover);
         }

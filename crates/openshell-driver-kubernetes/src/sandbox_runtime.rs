@@ -9,10 +9,10 @@ use std::path::Path;
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::{
     CSIVolumeSource, Capabilities, ConfigMapVolumeSource, Container, EmptyDirVolumeSource, EnvVar,
-    KeyToPath, LocalObjectReference, Pod, PodSchedulingGate, PodSecurityContext, PodSpec, Probe,
-    ProjectedVolumeSource, Secret, SecretVolumeSource, SecurityContext, Service,
-    ServiceAccountTokenProjection, ServicePort, ServiceSpec, TCPSocketAction, Volume, VolumeMount,
-    VolumeProjection,
+    EnvVarSource, KeyToPath, LocalObjectReference, ObjectFieldSelector, Pod, PodSchedulingGate,
+    PodSecurityContext, PodSpec, Probe, ProjectedVolumeSource, Secret, SecretVolumeSource,
+    SecurityContext, Service, ServiceAccountTokenProjection, ServicePort, ServiceSpec,
+    TCPSocketAction, Volume, VolumeMount, VolumeProjection,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -20,6 +20,8 @@ use kube::core::ObjectMeta;
 use rcgen::{CertificateParams, DnType, IsCa, KeyUsagePurpose};
 
 use k8s_openapi::api::networking::v1::NetworkPolicy;
+
+pub use openshell_sandbox_backend::egress_probe::EGRESS_PROBE_PORT;
 
 use crate::config::KubernetesControlConnection;
 #[cfg(test)]
@@ -75,6 +77,7 @@ pub const ADDITIONAL_CA_MOUNT_PATH: &str = openshell_core::driver_utils::ADDITIO
 const ADDITIONAL_CA_KEY: &str = "ca.crt";
 pub const NAMESPACE_WORKLOAD_POLICY_NAME: &str = "openshell-sandbox-workloads";
 pub const NAMESPACE_SUPERVISOR_EGRESS_POLICY_NAME: &str = "openshell-sandbox-supervisors";
+pub const NAMESPACE_EGRESS_PROBE_POLICY_NAME: &str = "openshell-sandbox-egress-probe";
 pub const SUPERVISOR_TERMINATION_GRACE_PERIOD_SECONDS: i64 = 30;
 
 /// Gateway CA material staged into the supervisor bootstrap Secret.
@@ -301,6 +304,31 @@ pub fn control_policy(
     policy
 }
 
+/// Admits the egress probe at the supervisors of one namespace.
+///
+/// Supervisors are ingress-isolated, so without it their own policy would drop
+/// the probe and hide a workload whose egress is open. It grants the workload
+/// nothing: no egress rule allows [`EGRESS_PROBE_PORT`].
+#[must_use]
+pub fn egress_probe_policy(namespace: &str) -> NetworkPolicy {
+    let mut policy = crate::isolation::egress_probe_ingress_policy(
+        namespace,
+        NAMESPACE_EGRESS_PROBE_POLICY_NAME,
+        EGRESS_PROBE_PORT,
+    );
+    policy.metadata.labels = Some(BTreeMap::from([
+        (
+            openshell_core::driver_utils::LABEL_MANAGED_BY.to_string(),
+            openshell_core::driver_utils::LABEL_MANAGED_BY_VALUE.to_string(),
+        ),
+        (
+            "openshell.ai/component".to_string(),
+            "sandbox-egress-probe".to_string(),
+        ),
+    ]));
+    policy
+}
+
 /// Egress allowance from this sandbox's workload Pod to the shared supervisor.
 #[must_use]
 pub fn shared_control_policy(
@@ -408,6 +436,17 @@ pub fn supervisor_pod(
             openshell_core::sandbox_env::NETWORK_RUNTIME_CAPABILITIES,
             "",
         ),
+        EnvVar {
+            name: openshell_core::sandbox_env::EGRESS_PROBE_IP.to_string(),
+            value_from: Some(EnvVarSource {
+                field_ref: Some(ObjectFieldSelector {
+                    api_version: Some("v1".to_string()),
+                    field_path: "status.podIP".to_string(),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
     ];
     environment.extend(
         tracing_environment
@@ -1208,7 +1247,17 @@ mod tests {
         let environment = pod.spec.expect("Pod spec").containers[0]
             .env
             .clone()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Without its own IP the supervisor does not measure workload egress.
+        assert!(environment.iter().any(|variable| {
+            variable.name == openshell_core::sandbox_env::EGRESS_PROBE_IP
+                && variable
+                    .value_from
+                    .as_ref()
+                    .and_then(|source| source.field_ref.as_ref())
+                    .is_some_and(|field| field.field_path == "status.podIP")
+        }));
+        let environment = environment
             .into_iter()
             .map(|variable| (variable.name, variable.value.unwrap_or_default()))
             .collect::<BTreeMap<_, _>>();

@@ -120,7 +120,34 @@ supervisor Pod identities. Supervisors have normal egress for gateway, DNS,
 and policy-approved upstream connections unless an operator policy restricts
 them. The cluster CNI must enforce ingress and egress `NetworkPolicy` for every
 sandbox namespace. Kubernetes accepts policy objects without confirming
-enforcement, so operators must verify CNI support before running sandboxes.
+enforcement, so a dedicated supervisor measures it before each launch.
+
+### Egress measurement
+
+The driver sets `OPENSHELL_EGRESS_PROBE_IP` to the supervisor Pod's own IP. At
+boundary confirmation, after a claim for a warm runtime, the supervisor opens
+port 5504 there and sends both that address and its control address with
+`Confirm`. The sandbox runtime, which shares the workload's Pod network, must
+connect to the control port and must not reach 5504. The namespace-wide
+`openshell-sandbox-egress-probe` policy admits 5504 at the supervisor, so only
+the workload's own egress policy can block it.
+
+- **Blocked:** the launch continues.
+- **Still reachable after 15 seconds:** the supervisor exits with status 79, and
+  the driver publishes `Ready=False` with reason `NetworkPolicyNotEnforced`. The
+  grace covers CNIs that apply policies after a Pod starts.
+- **Inconclusive:** the launch continues with a security finding in the sandbox
+  log. This happens when a mesh proxy accepts the connection itself, or when the
+  runtime image predates the measurement. A supervisor image that predates it
+  ignores the variable and logs nothing.
+
+The connection to the control port comes first because it shows that the
+supervisor's node already admits this Pod. A CNI that programs the two ingress
+policies separately can still admit 5504 later than the control port, and the
+measurement then passes although egress is open. A pass shows that the network
+enforces policies, not that no other policy opens egress to addresses outside
+the cluster. The measurement does not repeat after launch, does not cover
+workload ingress, and does not run for shared supervisors.
 
 ### Control connection direction
 
@@ -192,11 +219,12 @@ container again from gateway config, so a sandbox created by an older gateway
 starts with the current sandbox runtime image. The shared network fence
 remains for the lifetime of the namespace.
 
-Kubernetes policies are additive, and the API does not attest that the CNI
-enforces them. Keep sandbox namespaces administrative: untrusted principals
-must not create permissive policies, create Pods, read bootstrap Secrets, or
-spoof the OpenShell role labels. Exact supervisor-to-sandbox authorization is
-still enforced by TLS, JWT claims, session generation, and recorded Pod UIDs.
+Kubernetes policies are additive, and the egress measurement notices a
+permissive one only at launch and only if it opens egress to the supervisor.
+Keep sandbox namespaces administrative: untrusted principals must not create
+permissive policies, create Pods, read bootstrap Secrets, or spoof the OpenShell
+role labels. Exact supervisor-to-sandbox authorization is still enforced by TLS,
+JWT claims, session generation, and recorded Pod UIDs.
 
 ### Prepared runtime bootstrap
 

@@ -114,7 +114,7 @@ async fn protocol_failures_are_terminal_and_tcp_uses_configured_http_authority()
         });
         let client = BoundaryClient::new(descriptor, test_bearer(&"a".repeat(32)));
         let request = if malformed_audit {
-            Request::Confirm
+            Request::Confirm { egress_probe: None }
         } else {
             Request::UpdateProviderEnvironment {
                 generation: 1,

@@ -41,6 +41,7 @@ use crate::boundary_protocol::{
     SandboxRuntimeDescriptor, SandboxTlsClientConfig, SandboxTransport, SignalWire, decode_frame,
     encode_frame, read_stream_frame, validate_resource_claims, write_stream_frame,
 };
+use crate::egress_probe::{EgressPolicyEvidence, EgressProbe, EgressProbeListener};
 use crate::mediation::{self, DnsQueryWire, MediationFrame, MediationFrameKind};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -390,6 +391,7 @@ pub struct OpenShellRuntimeBackend {
     resume: Option<ResumeLaunch>,
     takeover: Option<BoundaryTakeover>,
     recovery_timeout_secs: Option<u32>,
+    egress_probe_ip: Option<std::net::IpAddr>,
 }
 
 #[derive(Clone)]
@@ -437,6 +439,7 @@ impl OpenShellRuntimeBackend {
             resume: None,
             takeover: None,
             recovery_timeout_secs: None,
+            egress_probe_ip: None,
         }
     }
 
@@ -537,6 +540,14 @@ impl OpenShellRuntimeBackend {
         self
     }
 
+    /// Measure, at confirmation, whether the network enforces the workload's
+    /// egress policy, through this supervisor's own address.
+    #[must_use]
+    pub fn with_egress_probe_ip(mut self, pod_ip: Option<std::net::IpAddr>) -> Self {
+        self.egress_probe_ip = pod_ip;
+        self
+    }
+
     pub fn backend_name(&self) -> &str {
         self.delegated
             .as_ref()
@@ -571,6 +582,10 @@ impl OpenShellRuntimeBackend {
         let generation = runtime_descriptor.generation.clone();
         let session_id = runtime_descriptor.session_id;
         let provisioning_evidence = runtime_descriptor.provisioning_evidence.clone();
+        let egress_probe = self.egress_probe_ip.map(|pod_ip| EgressProbeSource {
+            pod_ip,
+            control_port: runtime_descriptor.transport.runtime_initiated_port(),
+        });
         let mut client = BoundaryClient::with_backend(
             runtime_descriptor,
             self.sandbox_bearer.clone(),
@@ -626,6 +641,7 @@ impl OpenShellRuntimeBackend {
             resource_claims,
             provisioning_evidence,
             takeover,
+            egress_probe,
         }))
     }
 }
@@ -796,6 +812,16 @@ pub struct BoundBoundary {
     resource_claims: std::collections::BTreeMap<String, String>,
     provisioning_evidence: openshell_isolation_interface::contract::ProvisioningEvidence,
     takeover: Option<RecoveredSession>,
+    egress_probe: Option<EgressProbeSource>,
+}
+
+/// Where this supervisor lets the runtime measure the workload's egress.
+#[derive(Clone, Copy, Debug)]
+struct EgressProbeSource {
+    pod_ip: std::net::IpAddr,
+    /// `None` when the runtime does not dial this supervisor over TCP, which
+    /// leaves nothing to compare the forbidden port with.
+    control_port: Option<u16>,
 }
 
 impl BoundBoundary {
@@ -837,7 +863,28 @@ impl BoundBoundary {
     }
 
     pub async fn confirm(self: Box<Self>) -> Result<ConfirmedBoundary, BackendError> {
-        let response = self.client.call_idempotent(Request::Confirm).await?;
+        // Open the forbidden port before asking the runtime to try it.
+        let probe = match self.egress_probe {
+            Some(EgressProbeSource {
+                pod_ip,
+                control_port: Some(port),
+            }) => {
+                let listener = EgressProbeListener::bind(pod_ip).await.map_err(|error| {
+                    BackendError::Confirm(format!("open the egress probe port: {error}"))
+                })?;
+                Some((std::net::SocketAddr::new(pod_ip, port), listener))
+            }
+            _ => None,
+        };
+        let response = self
+            .client
+            .call_idempotent(Request::Confirm {
+                egress_probe: probe.as_ref().map(|(allowed, listener)| EgressProbe {
+                    allowed: *allowed,
+                    forbidden: listener.address(),
+                }),
+            })
+            .await?;
         let Response::Confirmed { confirmation } = response else {
             return Err(unexpected_response("confirmed", &response));
         };
@@ -862,9 +909,16 @@ impl BoundBoundary {
                     .to_string(),
             ));
         }
-        if self.client.backend_name == crate::BACKEND_NAME {
-            crate::audit::validate_native_linux_audit(&confirmation.backend_audit)?;
-        }
+        let measured_egress = if self.client.backend_name == crate::BACKEND_NAME {
+            crate::audit::validate_native_linux_audit(&confirmation.backend_audit)?.egress_policy
+        } else {
+            None
+        };
+        // A measurement that was wanted but not made must not look enforced: a
+        // runtime that predates it reports nothing.
+        let egress_policy = self
+            .egress_probe
+            .map(|_| measured_egress.unwrap_or(EgressPolicyEvidence::Inconclusive));
         let client = self.client.clone();
         // Adopt from a snapshot taken after the promotion: the replaced owner
         // may have started processes after the takeover attach, and it can
@@ -884,6 +938,7 @@ impl BoundBoundary {
             }),
             *confirmation,
             &self.identity,
+            egress_policy,
         )?;
         client.start_credential_monitor();
         Ok(confirmed)
@@ -2023,7 +2078,7 @@ impl BoundaryClient {
 
     async fn call_idempotent(&self, request: Request) -> Result<Response, BackendError> {
         let remember_attach = matches!(request, Request::Attach { .. });
-        let remember_confirm = matches!(request, Request::Confirm);
+        let remember_confirm = matches!(request, Request::Confirm { .. });
         let timeout = if remember_attach || matches!(request, Request::DiscoverPolicy) {
             self.attach_request_timeout
         } else {
@@ -3144,6 +3199,7 @@ fn is_transport_unavailable(message: &str) -> bool {
 pub struct ConfirmedBoundary {
     boundary: Box<ReadyBoundary>,
     confirmation: BoundaryConfirmation,
+    egress_policy: Option<EgressPolicyEvidence>,
 }
 impl ConfirmedBoundary {
     /// Construct confirmation after checking backend-neutral properties and
@@ -3158,12 +3214,22 @@ impl ConfirmedBoundary {
         boundary: Box<ReadyBoundary>,
         confirmation: BoundaryConfirmation,
         expected: &ResolvedWorkloadIdentity,
+        egress_policy: Option<EgressPolicyEvidence>,
     ) -> Result<Self, BackendError> {
         confirmation.validate(expected)?;
         Ok(Self {
             boundary,
             confirmation,
+            egress_policy,
         })
+    }
+
+    /// Whether the network enforces the workload's egress policy, or `None`
+    /// when this supervisor did not ask for the measurement. The caller must
+    /// not start the workload on [`EgressPolicyEvidence::NotEnforced`].
+    #[must_use]
+    pub const fn egress_policy(&self) -> Option<EgressPolicyEvidence> {
+        self.egress_policy
     }
 
     /// Return the record carried by this confirmed state.
@@ -3869,7 +3935,7 @@ mod tests {
                             ..
                         } => "attach offering recovery",
                         Request::Attach { .. } => "attach",
-                        Request::Confirm => "confirm",
+                        Request::Confirm { .. } => "confirm",
                         Request::StartAgent { .. } => "start-agent",
                         _ => "other",
                     });
@@ -3894,9 +3960,17 @@ mod tests {
                                     },
                                 }
                             }
-                            Request::Confirm => Response::Confirmed {
-                                confirmation: Box::new(confirmation),
-                            },
+                            Request::Confirm { egress_probe } => {
+                                let mut confirmation = confirmation;
+                                if let Some(probe) = egress_probe {
+                                    let evidence = probe.measure_within(Duration::ZERO).await;
+                                    confirmation.backend_audit["egress_policy"] =
+                                        serde_json::to_value(evidence).unwrap();
+                                }
+                                Response::Confirmed {
+                                    confirmation: Box::new(confirmation),
+                                }
+                            }
                             Request::OpenMediation if mediation_ready => Response::MediationReady,
                             Request::OpenMediation => Response::Error {
                                 kind: crate::boundary_protocol::BoundaryErrorKind::Denied,
@@ -4138,7 +4212,10 @@ mod tests {
             Response::Attached { .. }
         ));
         assert!(matches!(
-            client.call_idempotent(Request::Confirm).await.unwrap(),
+            client
+                .call_idempotent(Request::Confirm { egress_probe: None })
+                .await
+                .unwrap(),
             Response::Confirmed { .. }
         ));
 
@@ -4220,7 +4297,10 @@ mod tests {
             Response::Attached { .. }
         ));
         assert!(matches!(
-            client.call_idempotent(Request::Confirm).await.unwrap(),
+            client
+                .call_idempotent(Request::Confirm { egress_probe: None })
+                .await
+                .unwrap(),
             Response::Confirmed { .. }
         ));
         let process = BoundaryProcess {
@@ -4311,7 +4391,10 @@ mod tests {
             supervisor_recovery_timeout_secs: None,
         };
         client.call_idempotent(attach).await.unwrap();
-        client.call_idempotent(Request::Confirm).await.unwrap();
+        client
+            .call_idempotent(Request::Confirm { egress_probe: None })
+            .await
+            .unwrap();
 
         // The boundary stops with its owner: no listener remains to reattach.
         server.abort();
@@ -4433,7 +4516,10 @@ mod tests {
             Response::Attached { .. }
         ));
         assert!(matches!(
-            client.call_idempotent(Request::Confirm).await.unwrap(),
+            client
+                .call_idempotent(Request::Confirm { egress_probe: None })
+                .await
+                .unwrap(),
             Response::Confirmed { .. }
         ));
 
@@ -4909,6 +4995,7 @@ mod tests {
             tcp_allow_round_trip: true,
             tcp_deny_round_trip: true,
             socket_loopback_confinement: true,
+            egress_policy: None,
         };
         BoundaryConfirmation {
             generation: "test-generation".to_string(),
@@ -4920,7 +5007,10 @@ mod tests {
         }
     }
 
-    async fn assert_remote_confirmation_rejected(confirmation: BoundaryConfirmation) {
+    async fn confirm_remote(
+        confirmation: BoundaryConfirmation,
+        egress_probe: Option<EgressProbeSource>,
+    ) -> (Result<ConfirmedBoundary, BackendError>, Arc<BoundaryClient>) {
         let certificate = test_certificate();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -4967,17 +5057,53 @@ mod tests {
             resource_claims: std::collections::BTreeMap::new(),
             provisioning_evidence,
             takeover: None,
+            egress_probe,
         };
 
-        assert!(matches!(
-            Box::new(bound).confirm().await,
-            Err(BackendError::Confirm(_))
-        ));
+        let confirmed = Box::new(bound).confirm().await;
+        server.abort();
+        (confirmed, client)
+    }
+
+    async fn assert_remote_confirmation_rejected(confirmation: BoundaryConfirmation) {
+        let (confirmed, client) = confirm_remote(confirmation, None).await;
+        assert!(matches!(confirmed, Err(BackendError::Confirm(_))));
         assert!(
             !client.credential_monitor_started.load(Ordering::Acquire),
             "credential monitoring must start only after confirmation succeeds"
         );
-        server.abort();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn remote_confirm_reports_the_requested_egress_measurement() {
+        let source = |pod_ip: &str, control_port| {
+            Some(EgressProbeSource {
+                pod_ip: pod_ip.parse().expect("probe IP"),
+                control_port,
+            })
+        };
+        // The probe port is fixed, so this needs an address of its own.
+        let control = tokio::net::TcpListener::bind("127.69.17.1:0")
+            .await
+            .expect("bind control listener");
+        let control_port = control.local_addr().expect("control address").port();
+        for (egress_probe, reported) in [
+            // Nothing on this host blocks the forbidden port.
+            (
+                source("127.69.17.1", Some(control_port)),
+                Some(EgressPolicyEvidence::NotEnforced),
+            ),
+            // A measurement that was not made must not look enforced.
+            (
+                source("127.69.17.1", None),
+                Some(EgressPolicyEvidence::Inconclusive),
+            ),
+            (None, None),
+        ] {
+            let (confirmed, _client) = confirm_remote(test_confirmation(), egress_probe).await;
+            assert_eq!(confirmed.expect("confirmed").egress_policy(), reported);
+        }
     }
 
     #[tokio::test]
@@ -5115,7 +5241,7 @@ mod tests {
 
         assert_eq!(
             client
-                .exchange(Request::Confirm)
+                .exchange(Request::Confirm { egress_probe: None })
                 .await
                 .expect("TLS request"),
             Response::Confirmed {
@@ -5164,11 +5290,13 @@ mod tests {
             test_bearer(&"a".repeat(32)),
         );
         client.transport = BoundaryTransport::connector(connector);
-        let response =
-            tokio::time::timeout(Duration::from_secs(5), client.exchange(Request::Confirm))
-                .await
-                .unwrap()
-                .unwrap();
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.exchange(Request::Confirm { egress_probe: None }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             response,
             Response::Confirmed {
@@ -5407,7 +5535,7 @@ mod tests {
             let client = client.clone();
             requests.push(tokio::spawn(async move {
                 let response = client
-                    .exchange(Request::Confirm)
+                    .exchange(Request::Confirm { egress_probe: None })
                     .await
                     .expect("gRPC confirm request");
                 assert!(matches!(response, Response::Confirmed { .. }));
@@ -5944,7 +6072,9 @@ mod tests {
         );
 
         assert!(matches!(
-            client.exchange(Request::Confirm).await,
+            client
+                .exchange(Request::Confirm { egress_probe: None })
+                .await,
             Err(BackendError::Denied(_))
         ));
         server.abort();

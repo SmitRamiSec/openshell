@@ -6311,8 +6311,8 @@ impl ComputeRuntime {
                 SandboxPhase::try_from(sandbox.phase()).unwrap_or(SandboxPhase::Unknown)
             });
 
-        let workspace_failure = driver_snapshot_reports_workspace_failure(incoming);
-        if workspace_failure
+        let startup_failure = driver_snapshot_reports_startup_failure(incoming);
+        if startup_failure
             && !matches!(
                 existing_phase,
                 SandboxPhase::Starting | SandboxPhase::Provisioning | SandboxPhase::Ready
@@ -6339,7 +6339,7 @@ impl ComputeRuntime {
             |sandbox| sandbox.object_name().to_string(),
         );
         drop(guard);
-        let _lifecycle_guard = if revalidate || workspace_failure {
+        let _lifecycle_guard = if revalidate || startup_failure {
             let Some(guard) = self.lifecycle_gates.try_lock_for(&incoming.id) else {
                 warn!(
                     sandbox_id = %incoming.id,
@@ -6397,7 +6397,7 @@ impl ComputeRuntime {
         // An init failure has no agent termination timestamp. Another replica
         // may have replaced the runtime while the driver read was in flight.
         // A remote start can also own the previous pod before replacing it.
-        if (workspace_failure || driver_snapshot_reports_workspace_failure(incoming))
+        if (startup_failure || driver_snapshot_reports_startup_failure(incoming))
             && (existing_phase != current_phase
                 || previous_version != existing.as_ref().map(|record| record.resource_version)
                 || (current_phase == SandboxPhase::Starting
@@ -8813,7 +8813,7 @@ fn apply_driver_snapshot(
     let sandbox_name = &incoming.name;
 
     if matches!(old_phase, SandboxPhase::Stopping | SandboxPhase::Stopped)
-        && driver_snapshot_reports_workspace_failure(incoming)
+        && driver_snapshot_reports_startup_failure(incoming)
     {
         return;
     }
@@ -9287,11 +9287,17 @@ pub fn apply_configuration_readiness(sandbox: &mut Sandbox) {
     provisioning_deadline::reconcile_readiness(sandbox, openshell_core::time::now_ms());
 }
 
-fn driver_snapshot_reports_workspace_failure(incoming: &DriverSandbox) -> bool {
+/// Whether the driver reports that this generation failed before its workload
+/// started. Such a verdict carries no agent termination, so it needs a live
+/// check before it can describe the current generation.
+fn driver_snapshot_reports_startup_failure(incoming: &DriverSandbox) -> bool {
     incoming.status.as_ref().is_some_and(|status| {
         status.conditions.iter().any(|condition| {
-            condition.reason == "WorkspaceInitFailed"
-                && condition.status.eq_ignore_ascii_case("false")
+            matches!(
+                condition.reason.as_str(),
+                "WorkspaceInitFailed"
+                    | openshell_core::driver_utils::CONDITION_NETWORK_POLICY_NOT_ENFORCED
+            ) && condition.status.eq_ignore_ascii_case("false")
         })
     })
 }
@@ -9302,7 +9308,7 @@ fn driver_snapshot_reports_workspace_failure(incoming: &DriverSandbox) -> bool {
 /// stop of a Ready or Provisioning sandbox is applied only once the live
 /// driver confirms it.
 fn snapshot_needs_live_check(phase: SandboxPhase, incoming: &DriverSandbox) -> bool {
-    if driver_snapshot_reports_workspace_failure(incoming) {
+    if driver_snapshot_reports_startup_failure(incoming) {
         return true;
     }
     match phase {
@@ -16804,18 +16810,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_failure_reports_failed_start_but_preserves_explicit_stop() {
-        for (phase, expected) in [
+    async fn startup_failure_reports_failed_start_but_preserves_explicit_stop() {
+        for ((phase, expected), reason) in [
             (SandboxPhase::Provisioning, SandboxPhase::Error),
             (SandboxPhase::Starting, SandboxPhase::Starting),
             (SandboxPhase::Stopping, SandboxPhase::Stopping),
             (SandboxPhase::Stopped, SandboxPhase::Stopped),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|phases| {
+            ["WorkspaceInitFailed", "NetworkPolicyNotEnforced"].map(|reason| (phases, reason))
+        }) {
             let driver = ControlledDriver::new();
             let mut failed = ready_driver_sandbox("sb-seed", "sandbox-seed");
             failed.status = Some(make_driver_status(make_driver_condition(
-                "WorkspaceInitFailed",
-                "seed failed",
+                reason,
+                "startup failed",
             )));
             driver.set_get_outcome(ControlledGetOutcome::Sandbox(Box::new(failed.clone())));
             let runtime = test_runtime(driver).await;
@@ -16833,7 +16843,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(stored.phase(), expected as i32, "{phase:?}");
+            assert_eq!(stored.phase(), expected as i32, "{phase:?} {reason}");
         }
     }
 

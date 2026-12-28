@@ -204,6 +204,7 @@ impl TestSetup {
             attach_request_timeout: std::time::Duration::from_mins(5),
             takeover: None,
             supervisor_recovery_timeout_secs: None,
+            egress_probe_ip: None,
         }
     }
 }
@@ -340,7 +341,7 @@ impl PreparedBackend for TestLaunch {
                             },
                         }
                     }
-                    Request::Confirm => {
+                    Request::Confirm { .. } => {
                         observed.record("confirm");
                         if observed.deny_confirmation.load(Ordering::SeqCst) {
                             return Err(BackendError::Unsupported(
@@ -866,6 +867,7 @@ async fn shared_startup_uses_selected_backend_through_readiness_and_shutdown() {
             proxy_tls: openshell_supervisor_network::run::ProxyTlsFiles::from_environment(),
             takeover: None,
             supervisor_recovery_timeout_secs: None,
+            egress_probe_ip: None,
             otlp_agent_endpoint: None,
             otlp_agent_protocol: openshell_core::sandbox_env::OtlpProtocol::Grpc,
         };
@@ -1088,6 +1090,7 @@ async fn suspend_signal_exits_without_terminating_boundary() {
             proxy_tls: openshell_supervisor_network::run::ProxyTlsFiles::from_environment(),
             takeover: None,
             supervisor_recovery_timeout_secs: None,
+            egress_probe_ip: None,
             otlp_agent_endpoint: None,
             otlp_agent_protocol: openshell_core::sandbox_env::OtlpProtocol::Grpc,
         };

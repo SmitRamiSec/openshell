@@ -458,6 +458,10 @@ pub const TRUSTED_DNS_SERVER: &str = "OPENSHELL_TRUSTED_DNS_SERVER";
 /// Whether the control-owned SSH Unix socket is shared across trusted UIDs.
 pub const SSH_SOCKET_SHARED: &str = "OPENSHELL_SSH_SOCKET_SHARED";
 
+/// The supervisor Pod's own IP. Setting it makes the supervisor measure, before
+/// the first launch, whether the network enforces the workload's egress policy.
+pub const EGRESS_PROBE_IP: &str = "OPENSHELL_EGRESS_PROBE_IP";
+
 /// Path to the CA certificate used to authenticate the gateway TLS endpoint.
 pub const TLS_CA: &str = "OPENSHELL_TLS_CA";
 

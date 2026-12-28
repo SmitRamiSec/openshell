@@ -133,7 +133,18 @@ message Attach {
 // Supervisor or transport loss must never relax enforcement or open an
 // unmediated egress path; supervisor-dependent operations fail closed.
 // A backend may terminate, pause, or keep a disconnected workload contained.
-message Confirm {}
+message Confirm {
+  // Asks the runtime to measure, before the first launch, whether its network
+  // enforces the workload's egress policy. The result is backend audit
+  // evidence; a runtime that predates this field reports none.
+  EgressProbe egress_probe = 1;
+}
+// Two IP:port addresses of the supervisor. The workload's egress policy allows
+// only the first.
+message EgressProbe {
+  string allowed_address = 1;
+  string forbidden_address = 2;
+}
 // Begin workload execution with the policy admitted by Attach and Confirm.
 // For a prepared restore, complete restoration here and return the restored
 // main process rather than starting a duplicate. Restoration may immediately

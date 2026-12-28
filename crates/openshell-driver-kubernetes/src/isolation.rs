@@ -285,6 +285,39 @@ pub fn runtime_control_policy(namespace: &str, name: &str, pair: &str, port: u16
     }
 }
 
+/// Ingress from every `OpenShell` workload Pod in the namespace to every
+/// supervisor Pod on the egress probe port.
+#[must_use]
+pub fn egress_probe_ingress_policy(namespace: &str, name: &str, port: u16) -> NetworkPolicy {
+    let role = |role| LabelSelector {
+        match_labels: Some(role_labels(role)),
+        ..Default::default()
+    };
+    NetworkPolicy {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(namespace.to_string()),
+            ..Default::default()
+        },
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(role(SUPERVISOR_ROLE)),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![NetworkPolicyPeer {
+                    pod_selector: Some(role(WORKLOAD_ROLE)),
+                    ..Default::default()
+                }]),
+                ports: Some(vec![NetworkPolicyPort {
+                    port: Some(IntOrString::Int(i32::from(port))),
+                    protocol: Some("TCP".to_string()),
+                    ..Default::default()
+                }]),
+            }]),
+            ..Default::default()
+        }),
+    }
+}
+
 /// Per-sandbox allowance for runtime-initiated control to a shared supervisor.
 ///
 /// It selects only this pair's workload Pod and admits one egress flow, to the
@@ -851,6 +884,32 @@ mod tests {
             .expect("rule has one port");
         assert_eq!(port.protocol.as_deref(), Some("TCP"));
         assert_eq!(port.port, Some(IntOrString::Int(5500)));
+    }
+
+    #[test]
+    fn only_the_workload_egress_policy_blocks_the_egress_probe() {
+        const PROBE_PORT: u16 = 5504;
+        let allows = |ports: &Option<Vec<NetworkPolicyPort>>| {
+            ports.as_ref().is_none_or(|ports| {
+                ports
+                    .iter()
+                    .any(|port| port.port == Some(IntOrString::Int(i32::from(PROBE_PORT))))
+            })
+        };
+        let probe = egress_probe_ingress_policy("openshell", "probe", PROBE_PORT)
+            .spec
+            .unwrap();
+        assert_eq!(
+            probe.pod_selector.unwrap().match_labels,
+            Some(role_labels(SUPERVISOR_ROLE))
+        );
+        assert_eq!(probe.policy_types, Some(vec!["Ingress".to_string()]));
+        assert!(allows(&probe.ingress.unwrap()[0].ports));
+
+        let control = runtime_control_policy("openshell", "control", "pair", 5500)
+            .spec
+            .unwrap();
+        assert!(!allows(&control.egress.unwrap()[0].ports));
     }
 
     #[test]
