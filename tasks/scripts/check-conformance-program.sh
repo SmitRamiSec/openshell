@@ -118,7 +118,7 @@ awk '{print $2}' "${work}/prebuilt" | sort | diff -u "${work}/program" -
     mkdir empty scratch
     PATH="$PWD/empty" ./test-program list > /dev/null
     status=0
-    PATH="$PWD/empty" ./test-program nextest 2> missing || status=$?
+    TMPDIR="$PWD/scratch" PATH="$PWD/empty" ./test-program nextest 2> missing || status=$?
     [[ $status == 2 ]]
     grep -q 'https://nexte.st/docs/installation/' missing
     grep -q 'openshell-conformance run' missing
