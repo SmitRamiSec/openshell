@@ -8,7 +8,7 @@
 //! helpers, such as CLI processes, cannot outlive it.
 
 use std::io;
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -153,24 +153,39 @@ extern "C" fn on_stop(signal: libc::c_int) {
 pub fn run_nextest(command: &mut Command) -> io::Result<ExitStatus> {
     install_stop_handlers()?;
     install_handler(libc::SIGTSTP, on_suspend)?;
-    let mut child = spawn(command)?;
+    let child = spawn(command)?;
+    let runner = pid(&child);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
+        // Unlike Child::try_wait, WUNTRACED also reports a completed stop.
+        let mut status = 0;
+        // SAFETY: wait only for our child, with a valid status pointer.
+        let result =
+            unsafe { libc::waitpid(runner, &raw mut status, libc::WUNTRACED | libc::WNOHANG) };
+        if result == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if result == runner {
+            if !libc::WIFSTOPPED(status) {
+                return Ok(ExitStatus::from_raw(status));
+            }
+            // Report the job stopped only after nextest has paused its tests.
+            // SAFETY: raise targets us and the stopped runner is unreaped.
+            unsafe {
+                libc::raise(libc::SIGSTOP);
+                libc::kill(runner, libc::SIGCONT);
+            }
         }
         let signal = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
         if signal != 0 {
             // SAFETY: the child has not been reaped, so its PID cannot be reused.
-            unsafe { libc::kill(pid(&child), signal) };
+            unsafe { libc::kill(runner, signal) };
         } else if SUSPEND.swap(false, Ordering::SeqCst) {
-            // Nextest handles job control for its tests. Stop ourselves only
-            // after notifying it, and resume it when the shell resumes us.
-            // SAFETY: the runner is unreaped and raise targets this process.
-            unsafe {
-                libc::kill(pid(&child), libc::SIGTSTP);
-                libc::raise(libc::SIGSTOP);
-                libc::kill(pid(&child), libc::SIGCONT);
-            }
+            // SAFETY: the runner is unreaped.
+            unsafe { libc::kill(runner, libc::SIGTSTP) };
         }
         std::thread::sleep(POLL_INTERVAL);
     }

@@ -433,8 +433,8 @@ mod unix {
         std::fs::write(
             &runner,
             r#"#!/bin/sh
-trap 'echo stopped > stopped' TSTP
-trap 'exit 42' CONT
+trap 'echo pausing >> progress; kill -STOP $$; echo resumed >> progress; exit 42' TSTP
+echo running > progress
 kill -TSTP -$PPID
 for i in 1 2 3 4 5; do /bin/sleep 1; done
 exit 1
@@ -456,14 +456,16 @@ exit 1
             pid
         );
         assert!(libc::WIFSTOPPED(status));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !dir.path().join("stopped").exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let progress = || std::fs::read_to_string(dir.path().join("progress")).unwrap();
+        let stopped = progress();
+        std::thread::sleep(Duration::from_millis(100));
+        let paused = progress();
         // SAFETY: resume our stopped child.
         unsafe { libc::kill(pid, libc::SIGCONT) };
         assert_eq!(child.wait().unwrap().code(), Some(42));
-        assert!(dir.path().join("stopped").exists());
+        assert_eq!(stopped, "running\npausing\n");
+        assert_eq!(paused, stopped);
+        assert_eq!(progress(), "running\npausing\nresumed\n");
     }
 
     fn nextest_forwards_cancellation() {
