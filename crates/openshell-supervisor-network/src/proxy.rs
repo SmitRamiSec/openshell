@@ -19080,21 +19080,29 @@ network_policies:
 
     #[tokio::test]
     #[cfg(target_os = "linux")]
-    async fn forward_graphql_fallback_ignores_missing_websocket_allows() {
+    async fn forward_http_falls_back_past_a_websocket_endpoint() {
+        const GRAPHQL: &str = "protocol: graphql, rules: [{allow: {operation_type: query}}]";
+        const REST: &str = "protocol: rest, rules: [{allow: {method: POST, path: /**}}]";
+        const DENY_POST: &str = "deny_rules: [{method: POST, path: /shared}], ";
+        const QUERY: &str = r#"{"query":"query { viewer }"}"#;
         let ip = non_loopback_test_ipv4().expect("forward test needs a non-loopback address");
-        for (deny, forwarded) in [
-            ("", true),
-            ("deny_rules: [{method: POST, path: /graphql}], ", false),
+        for (fallback, deny, method, body, forwarded) in [
+            (GRAPHQL, "", "POST", QUERY, true),
+            (GRAPHQL, DENY_POST, "POST", QUERY, false),
+            (REST, "", "POST", "{}", true),
+            // The WebSocket endpoint's GET allow covers only the upgrade.
+            (REST, "", "GET", "", false),
         ] {
             let listener = TcpListener::bind((ip, 0)).await.unwrap();
             let port = listener.local_addr().unwrap().port();
-            let destination = format!("host: '{ip}', port: {port}, allowed_ips: ['{ip}/32']");
-            let endpoints = format!(
-                "      - {{ {destination}, path: /**, protocol: graphql, enforcement: enforce, rules: [{{allow: {{operation_type: query}}}}] }}\n      - {{ {destination}, path: /graphql, protocol: websocket, enforcement: enforce, {deny}rules: [{{allow: {{method: GET, path: /graphql}}}}] }}\n"
+            let destination = format!(
+                "host: '{ip}', port: {port}, allowed_ips: ['{ip}/32'], enforcement: enforce"
             );
-            let body = r#"{"query":"query { viewer }"}"#;
+            let endpoints = format!(
+                "      - {{ {destination}, path: /**, {fallback} }}\n      - {{ {destination}, path: /shared, protocol: websocket, {deny}rules: [{{allow: {{method: GET, path: /shared}}}}] }}\n"
+            );
             let request = format!(
-                "POST http://{ip}:{port}/graphql HTTP/1.1\r\nHost: {ip}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "{method} http://{ip}:{port}/shared HTTP/1.1\r\nHost: {ip}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let origin = tokio::spawn(async move {
@@ -19120,13 +19128,13 @@ network_policies:
             let status = if forwarded { "204" } else { "403" };
             assert!(
                 response.starts_with(&format!("HTTP/1.1 {status}")),
-                "{response}"
+                "{method}, {fallback}: {response}"
             );
             // The handler has returned, so a forwarded request is already on
             // the socket.
             let received =
                 tokio::time::timeout(std::time::Duration::from_millis(500), origin).await;
-            assert_eq!(received.is_ok(), forwarded, "{response}");
+            assert_eq!(received.is_ok(), forwarded, "{method}, {fallback}");
         }
     }
 

@@ -69,7 +69,7 @@ async fn rest_upgrade_is_refused_in_enforce_and_audit_modes(cx: &mut Context) ->
 }
 
 /// WebSocket upgrades and HTTP POST fallback share a URL through origin-form
-/// and forward-proxy requests. A plain GET still needs a REST allow rule.
+/// and absolute-form requests. A plain GET still needs a REST allow rule.
 #[testkit::test]
 async fn websocket_and_http_fallback_share_a_path(cx: &mut Context) -> testkit::Result {
     let server = HttpRecorder::serve(|request| {
