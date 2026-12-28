@@ -165,7 +165,23 @@ let
   # Core boot-tests the bases and runs each feature on k3s. Desktop
   # composes its own environments from the container bases.
   environments =
-    pkgs.lib.mapAttrsToList (name: base: mkEnvironment { inherit name base; }) bases
+    pkgs.lib.mapAttrsToList (
+      name: base:
+      mkEnvironment {
+        inherit name base;
+        features = pkgs.lib.optional (name == "ubuntu-k3s-autoscaling") features.postgres;
+      }
+    ) bases
+    ++ [
+      (mkEnvironment {
+        name = "ubuntu-k3s-ipv6-postgres";
+        base = bases.ubuntu-k3s;
+        features = [
+          features.ipv6
+          features.postgres
+        ];
+      })
+    ]
     ++ pkgs.lib.mapAttrsToList (
       name: feature:
       mkEnvironment {

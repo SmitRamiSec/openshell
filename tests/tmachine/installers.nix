@@ -147,7 +147,6 @@ in
   })
   (k3sInstaller {
     name = "k3s-ha";
-    fixtures = [ "postgres" ];
     values = [
       "${ansible}/playbooks/files/k3s-values-ha.yaml"
       sandboxNodeSelectorValues
@@ -156,10 +155,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-autoscaling";
-    fixtures = [
-      "postgres"
-      "autoscaling"
-    ];
+    fixtures = [ "autoscaling" ];
     values = [
       (chartValues "values-keda.yaml")
       (chartValues "values-keda-e2e.yaml")
@@ -182,7 +178,6 @@ in
   # supervisor requires gateway TLS.
   (k3sInstaller {
     name = "k3s-shared-supervisor-ha";
-    fixtures = [ "postgres" ];
     values = [
       "${ansible}/playbooks/files/k3s-values-ha.yaml"
       (chartValues "values-supervisor-ha.yaml")
@@ -263,10 +258,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-spire-node-local";
-    fixtures = [
-      "postgres"
-      "spire"
-    ];
+    fixtures = [ "spire" ];
     values = [
       (chartValues "values-supervisor-spiffe-node-local.yaml")
       "${ansible}/playbooks/files/k3s-values-spire-node-local.yaml"
@@ -276,7 +268,6 @@ in
   })
   (k3sInstaller {
     name = "k3s-session-migration";
-    fixtures = [ "postgres" ];
     values = [
       (chartValues "values-gateway-session-migration.yaml")
       "${ansible}/playbooks/files/k3s-values-session-migration.yaml"
