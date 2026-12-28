@@ -49,14 +49,14 @@ export PATH="$CARGO_TARGET_DIR/debug:$PATH"
 
 #### Select the workload image
 
-The `main` CI conformance program selects the Python image by commit SHA.
-For a local build, point the driver at the published image for your checkout:
+Local builds use `ghcr.io/ai-openshell/openshell/e2e-python:latest` by default.
+To pin the image to a published commit, run this from that checkout:
 
 ```shell
 export OPENSHELL_TEST_PYTHON_IMAGE="ghcr.io/ai-openshell/openshell/e2e-python:$(git rev-parse HEAD)"
 ```
 
-If that commit has no published image, build it locally instead:
+For offline use, build and select the local image:
 
 ```shell
 export OPENSHELL_TEST_PYTHON_IMAGE=openshell/e2e-python:dev

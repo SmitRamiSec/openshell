@@ -3,16 +3,16 @@
 
 # E2E workload images
 
-The [workload publisher](../../.github/workflows/publish-workloads.yml) runs
-independently of releases. It tags Linux amd64 and arm64 images with the
-full commit SHA. The conformance program in the `main` test inputs uses
-`ghcr.io/ai-openshell/openshell/e2e-python:<sha>` by default.
+Local builds use `ghcr.io/ai-openshell/openshell/e2e-<name>:latest` by default.
+The [workload publisher](../../.github/workflows/publish-workloads.yml) updates
+`latest` from `main` after checking both Linux amd64 and arm64. For a
+specific build, replace `latest` with its full published commit SHA.
 
 Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
-to a complete image reference to use a mirror or preloaded image. Local Cargo
-builds default to `openshell/e2e-<name>:dev`. To build against published
-images, set `OPENSHELL_WORKLOAD_SHA` to a published commit SHA **when compiling**.
-If publication is pending or failed, use an override. The MCP suite also
+to a complete image reference to override either default. The `main` CI
+conformance program pins `OPENSHELL_WORKLOAD_SHA` at compile time. Offline
+tmachine installers select preloaded `openshell/e2e-<name>:dev` images.
+The MCP suite also
 requires its [host runner](../suites/features/mcp-conformance/README.md).
 
 ## Add a suite image
@@ -36,8 +36,8 @@ requires its [host runner](../suites/features/mcp-conformance/README.md).
 
 `Dockerfile` builds `openshell/e2e-python:dev`, the image E2E tests create
 sandboxes from when they need `python3`, curl, git, openssl, or the `sandbox`
-user. Build it with `tasks/scripts/e2e-build-workload.sh`. `testkit::python_image()`
-selects it for local builds.
+user. Build it with `tasks/scripts/e2e-build-workload.sh` and select it with
+`export OPENSHELL_TEST_PYTHON_IMAGE=openshell/e2e-python:dev`.
 
 This is not a GPU workload image. Those live in
 [`tests/suites/features/gpu/`](../suites/features/gpu/README.md) and

@@ -20,3 +20,13 @@ for ref in "$@"; do
     jq -e '[.manifests[].platform | select(.os == "linux").architecture] |
       contains(["amd64", "arm64"])'
 done
+
+# A tag push or a rerun of an older commit must not move latest backwards.
+if [[ ${GITHUB_REF:-} == refs/heads/main ]]; then
+  head=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+  if [[ "$head" == "$GITHUB_SHA" ]]; then
+    for ref in "$@"; do
+      docker buildx imagetools create -t "${ref%:*}:latest" "$ref"
+    done
+  fi
+fi

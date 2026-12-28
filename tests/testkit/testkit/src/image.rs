@@ -29,16 +29,16 @@ pub fn python_image() -> String {
     workload_image("python")
 }
 
-/// CI builds can embed the source SHA. Local builds use the host-built tag.
+/// Use the latest published image unless the build pins a SHA or the caller overrides it.
 pub fn workload_image(name: &str) -> String {
     resolve(name, option_env!("OPENSHELL_WORKLOAD_SHA"), image_from_env)
 }
 
 fn resolve(name: &str, sha: Option<&str>, lookup: impl FnOnce(&str) -> Option<String>) -> String {
     let key = name.replace('-', "_").to_ascii_uppercase();
-    lookup(&format!("OPENSHELL_TEST_{key}_IMAGE")).unwrap_or_else(|| match sha {
-        Some(sha) => format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{sha}"),
-        None => format!("openshell/e2e-{name}:dev"),
+    lookup(&format!("OPENSHELL_TEST_{key}_IMAGE")).unwrap_or_else(|| {
+        let tag = sha.unwrap_or("latest");
+        format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{tag}")
     })
 }
 
@@ -57,7 +57,7 @@ fn workload_references() {
     ] {
         assert_eq!(
             resolve(name, None, |_| None),
-            format!("openshell/e2e-{name}:dev")
+            format!("ghcr.io/ai-openshell/openshell/e2e-{name}:latest")
         );
         assert_eq!(
             resolve(name, Some(sha), |_| None),
