@@ -20,9 +20,6 @@ on:
         required: true
         type: boolean
     outputs:
-      workloads:
-        description: Whether the selected source supports published workloads
-        value: ${{ jobs.compute-versions.outputs.workloads }}
       npm_version:
         description: TypeScript package version
         value: ${{ jobs.compute-versions.outputs.npm_version }}
@@ -57,7 +54,7 @@ jobs:
         shell: nix develop -c bash -euo pipefail {0}
     outputs:
       cargo_version: ${{ steps.v.outputs.cargo }}
-      workloads: ${{ steps.workloads.outputs.supported }}
+      workloads: ${{ steps.v.outputs.workloads }}
       npm_version: ${{ steps.v.outputs.npm }}
       # Semver without 'v' prefix (e.g. 0.6.0), used for image tags and release body
       semver: ${{ steps.v.outputs.semver }}
@@ -77,16 +74,6 @@ jobs:
 
       - name: Fetch tags
         run: git fetch --tags --force
-
-      - name: Detect workload support in the selected release
-        id: workloads
-        shell: bash
-        run: |
-          if [[ -f tests/workload/images.sh ]]; then
-            echo "supported=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "supported=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Compute all versions
         id: v
@@ -117,6 +104,8 @@ jobs:
             echo "npm=$(uv run --no-project python tasks/scripts/release.py get-version --npm)"
             echo "semver=${RELEASE_TAG#v}"
             echo "source_sha=$(git rev-parse HEAD)"
+            # A qualified candidate may predate versioned workloads.
+            if [[ -f tests/workload/images.sh ]]; then echo "workloads=true"; fi
           } >> "$GITHUB_OUTPUT"
 
   build-conformance:
@@ -154,12 +143,14 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   package-binaries:
-    needs: [compute-versions, build-binaries-linux, build-binaries-macos]
+    needs: [compute-versions, build-binaries-linux, build-binaries-macos, build-conformance]
+    if: ${{ !cancelled() && !failure() }}
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/package-release-binaries.yml
     with:
+      conformance: ${{ needs.compute-versions.outputs.workloads == 'true' }}
       checkout-ref: ${{ needs.compute-versions.outputs.source_sha }}
 
   build-images:

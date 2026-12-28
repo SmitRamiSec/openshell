@@ -44,8 +44,6 @@ Replace `release/0.4` with the actual support branch. Use explicit tag inputs if
 
 Wait for the entire Pre-release run to pass before promoting it. Stable tag pushes do not start Release. Release Auto-Tag creates and dispatches prereleases on `main`.
 
-If anonymous inspection of a new [workload image](../../../tests/workload/README.md) fails, have a package owner verify GHCR visibility is public. After approval, rerun failed jobs to recheck both platforms without replacing published tags.
-
 Stable releases serialize across branches. A release older than the highest stable Git tag publishes versioned artifacts without moving Quay `latest`, the GitHub latest release, or npm `latest`. Its npm package uses `release-X.Y`. Docs retain an immutable version and advance latest only for a newer version.
 
 Watch the stable release run and report its result.

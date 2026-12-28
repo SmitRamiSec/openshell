@@ -3,21 +3,10 @@
 
 # E2E workload images
 
-With a registered gateway, put the matching `openshell` CLI and Linux
-`openshell-conformance` program on `PATH`. The release archive is
-`openshell-conformance-<x86_64 or aarch64>-unknown-linux-musl.tar.gz`.
-
-```shell
-export OPENSHELL_GATEWAY=my-gateway
-openshell-conformance ready
-openshell-conformance run --junit results.xml
-```
-
-The driver pulls `ghcr.io/ai-openshell/openshell/e2e-python:<tag>` during
-sandbox creation. The binary embeds the release tag (including `v`) or the
-full commit SHA for a published development build. Both Linux amd64 and arm64
-use the same reference. The `test-inputs:<sha>` artifact carries the development
-programs and offline archives separately from the pullable images.
+When you [run conformance](../suites/conformance/README.md#running-it), the
+driver pulls `ghcr.io/ai-openshell/openshell/e2e-python:<tag>` during sandbox
+creation. Published programs embed the release tag (including `v`) or full
+development SHA. Linux amd64 and arm64 use the same reference.
 
 Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
 to a complete image reference to use a mirror or preloaded image. Local Cargo
