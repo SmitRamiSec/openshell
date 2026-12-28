@@ -12,6 +12,9 @@ let
   gnuToolchain = toolchains.${if isAarch64 then "aarch64-gnu" else "x86_64-gnu"};
   muslToolchain = toolchains.${if isAarch64 then "aarch64-musl" else "x86_64-musl"};
   dockerArch = if isAarch64 then "arm64" else "amd64";
+  workloads = import ../workload/images.nix { inherit (pkgs) lib; };
+  imagesByName = builtins.attrValues workloads;
+  forEachImage = command: pkgs.lib.concatMapStringsSep "\n" command imagesByName;
   toolchainEnv = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (
     builtins.attrValues toolchains
   );
@@ -108,11 +111,53 @@ rec {
     '';
   };
 
+  workloadImages = pkgs.writeShellApplication {
+    name = "workload-images";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.git
+      pkgs.jq
+    ];
+    text = ''
+      cd "$(git rev-parse --show-toplevel)"
+      case "$1" in
+        build|archive)
+          ${forEachImage (
+            image:
+            let
+              args = pkgs.lib.mapAttrsToList (k: v: "--build-arg=${k}=${v}") (image.buildArgs or { });
+            in
+            ''
+              docker build --platform linux/${dockerArch} --tag ${image.local} \
+                ${pkgs.lib.escapeShellArgs (args ++ [ image.context ])}
+            ''
+          )}
+          if [[ "$1" == archive ]]; then
+            mkdir -p artifacts/images
+            ${forEachImage (image: "docker save --output artifacts/${image.archive} ${image.local}")}
+          fi
+          ;;
+        push)
+          ${forEachImage (image: ''
+            docker tag ${image.local} "${image.remote}:$2-${dockerArch}"
+            docker push "${image.remote}:$2-${dockerArch}"
+          '')}
+          ;;
+        merge)
+          bash ${../workload/merge.sh} ${
+            pkgs.lib.concatMapStringsSep " " (image: ''"${image.remote}:$2"'') imagesByName
+          }
+          ;;
+        *) exit 2 ;;
+      esac
+    '';
+  };
+
   testImages = pkgs.writeShellApplication {
     name = "build-artifacts-test-images";
     runtimeInputs = [
-      pkgs.bash
-      pkgs.jq
+      workloadImages
       pkgs.coreutils
       pkgs.docker-client
       pkgs.git
@@ -123,14 +168,14 @@ rec {
       root=$(git rev-parse --show-toplevel)
       cd "$root"
 
-      bash tests/workload/images.sh archive ${dockerArch}
+      workload-images archive
 
       # The mcp-conformance suite runs the upstream runner on the test host,
       # from the layout its README describes: the image's Node (Debian
       # bookworm's glibc, which the Ubuntu test host's glibc runs), the built
       # runner and the suite's files.
       runner=$(mktemp -d)
-      container=$(docker create openshell/e2e-mcp-conformance:dev)
+      container=$(docker create ${workloads.mcp-conformance.local})
       trap 'docker rm "$container" >/dev/null; rm -rf "$runner"' EXIT
       mkdir -p "$runner/bin"
       docker cp "$container:/usr/local/bin/node" "$runner/bin/node"

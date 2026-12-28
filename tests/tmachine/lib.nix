@@ -25,15 +25,12 @@ rec {
   workload =
     name:
     let
-      manifest = builtins.fromJSON (builtins.readFile ../workload/images.json);
-      entry = pkgs.lib.findFirst (
-        item: item.name == name
-      ) (throw "tmachine: unknown workload ${name}") manifest;
-      key = builtins.replaceStrings [ "-" ] [ "_" ] name;
+      images = import ../workload/images.nix { inherit (pkgs) lib; };
+      image = images.${name} or (throw "tmachine: unknown workload ${name}");
     in
     {
-      install.inputs."openshell_workload_${key}" = "images/openshell-e2e-${name}-dev.tar";
-      install.vars."openshell_test_env_${entry.override}" = "openshell/e2e-${name}:dev";
+      install.inputs."openshell_workload_${image.key}" = image.archive;
+      install.vars."openshell_test_env_${image.override}" = image.local;
     };
 
   # An environment: a base plus features.

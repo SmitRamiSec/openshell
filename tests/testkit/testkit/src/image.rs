@@ -9,13 +9,6 @@ const BASE_IMAGE_ENV: &str = "OPENSHELL_TEST_BASE_IMAGE";
 /// nvcr.io.
 const DEFAULT_BASE_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu:24.04";
 
-#[derive(serde::Deserialize)]
-struct Workload {
-    name: String,
-    #[serde(rename = "override")]
-    variable: String,
-}
-
 /// The paths `python3` runs from in [`python_image`] images, as network
 /// policy binaries: the system Python, the pullable uv image's Python, and the
 /// workload image's uv-installed Python behind its virtualenv. Add a path
@@ -36,20 +29,15 @@ pub fn python_image() -> String {
     workload_image("python")
 }
 
-/// Resolve a name from tests/workload/images.json. Published programs embed
+/// Resolve a workload by name. Published programs embed
 /// their release tag or full commit SHA; local builds use the host-built tag.
 pub fn workload_image(name: &str) -> String {
     resolve(name, option_env!("OPENSHELL_WORKLOAD_TAG"), image_from_env)
 }
 
 fn resolve(name: &str, tag: Option<&str>, lookup: impl FnOnce(&str) -> Option<String>) -> String {
-    let images: Vec<Workload> = serde_json::from_str(include_str!("../../../workload/images.json"))
-        .expect("invalid workload manifest");
-    let image = images
-        .iter()
-        .find(|image| image.name == name)
-        .unwrap_or_else(|| panic!("unknown workload image: {name}"));
-    lookup(&image.variable).unwrap_or_else(|| match tag {
+    let key = name.replace('-', "_").to_ascii_uppercase();
+    lookup(&format!("OPENSHELL_TEST_{key}_IMAGE")).unwrap_or_else(|| match tag {
         Some(tag) => format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{tag}"),
         None => format!("openshell/e2e-{name}:dev"),
     })

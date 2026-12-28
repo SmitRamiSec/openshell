@@ -16,10 +16,11 @@ SHA **when compiling**. The MCP suite also requires its [host runner](../suites/
 
 ## Add a suite image
 
-1. Add an entry to [images.json](images.json), for example
-   `{"name":"sample","context":"tests/suites/features/sample/image","override":"OPENSHELL_TEST_SAMPLE_IMAGE"}`.
-   Use a unique lowercase name and a repository-relative context containing
-   `Dockerfile`. The shared host build saves `images/openshell-e2e-sample-dev.tar`
+1. Add `sample.context = "tests/suites/features/sample/image";` to
+   [images.nix](images.nix). Use lowercase letters, digits and hyphens.
+   Both Nix and testkit derive `OPENSHELL_TEST_SAMPLE_IMAGE` from the name,
+   replacing hyphens with underscores. Set `buildArgs` for Docker build arguments.
+   `nix run .#workload-images -- archive` saves `images/openshell-e2e-sample-dev.tar`
    under `artifacts/`. The publisher builds both architectures natively.
 2. Use `testkit::workload_image("sample")` in the suite. For offline runs,
    add `images = [ (tmachineLib.workload "sample") ];` to the tmachine environment or feature.

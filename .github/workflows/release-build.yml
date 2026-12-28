@@ -105,7 +105,7 @@ jobs:
             echo "semver=${RELEASE_TAG#v}"
             echo "source_sha=$(git rev-parse HEAD)"
             # A qualified candidate may predate versioned workloads.
-            if [[ -f tests/workload/images.sh ]]; then echo "workloads=true"; fi
+            if [[ -f tests/workload/images.nix ]]; then echo "workloads=true"; fi
           } >> "$GITHUB_OUTPUT"
 
   build-conformance:
