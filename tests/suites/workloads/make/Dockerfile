@@ -15,17 +15,4 @@ RUN apt-get update \
 
 WORKDIR /sandbox
 USER sandbox:sandbox
-
-# make's built-in rule compiles hello.c into hello.
-RUN printf '%s\n' \
-        'CFLAGS = -O2 -Wall -Werror' \
-        'hello: hello.c' \
-        > /sandbox/project/Makefile \
-    && printf '%s\n' \
-        '#include <stdio.h>' \
-        '' \
-        'int main(void) {' \
-        '    printf("hello from make\n");' \
-        '    return 0;' \
-        '}' \
-        > /sandbox/project/hello.c
+COPY --chown=sandbox:sandbox project/ /sandbox/project/

@@ -3,15 +3,17 @@
 
 # E2E workload images
 
-The Python and MCP suites use `ghcr.io/ai-openshell/openshell/e2e-python`
-and `ghcr.io/ai-openshell/openshell/e2e-mcp-conformance`, respectively.
+The Python, MCP and workloads suites use `ghcr.io/ai-openshell/openshell/e2e-python`,
+`ghcr.io/ai-openshell/openshell/e2e-mcp-conformance` and
+`ghcr.io/ai-openshell/openshell/e2e-make`, respectively.
 Docker and Kubernetes resolve an omitted tag to `latest`.
 The [workload publisher](../../.github/workflows/publish-workloads.yml) updates
 `latest` from `main` after checking both Linux amd64 and arm64. For a
 specific build, append `:<full-commit-sha>` to the repository name.
 
-Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
-to a complete image reference to override the default. Offline tmachine
+Set `OPENSHELL_TEST_PYTHON_IMAGE`, `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE` or
+`OPENSHELL_TEST_MAKE_IMAGE` to a complete image reference to override the
+default. Offline tmachine
 installers use these overrides to select preloaded `openshell/<name>:dev`
 images. The MCP suite also requires its [host runner](../suites/features/mcp-conformance/README.md).
 
