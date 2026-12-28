@@ -69,7 +69,6 @@ let
     k3sInstaller {
       inherit name;
       fixtures = [
-        "app-listener-tls"
         "service-router-pki"
         "envoy-gateway"
       ];
@@ -83,15 +82,14 @@ let
       ];
       tls = true;
       inputs.openshell_service_router_envoy_image = "images/openshell-service-router-envoy-tmachine.tar";
-      testEnv.OPENSHELL_TEST_APP_LISTENER_CA = "/etc/openshell-test/app-listener-ca.crt";
     };
   chartValues = file: "${../../deploy/helm/openshell/ci}/${file}";
   # A k3s installer for the app-listener suites
-  # (tests/suites/drivers/kubernetes/app-listener*): the listener's TLS
-  # Secret, its settings, and `topology`'s supervisors, then `values`, which
+  # (tests/suites/drivers/kubernetes/app-listener*): the listener's settings
+  # and `topology`'s supervisors, then `values`, which
   # come last so they can override the listener settings. The domain and port
   # published to tests must match k3s-values-app-listener.yaml and the
-  # certificate k3s-app-listener-tls.yaml issues. Shared supervisors receive
+  # certificate the app-listener-tls feature issues. Shared supervisors receive
   # their token only over TLS.
   appListenerInstaller =
     {
@@ -101,7 +99,6 @@ let
     }:
     k3sInstaller {
       inherit name;
-      fixtures = [ "app-listener-tls" ];
       values = [
         "${ansible}/playbooks/files/k3s-values-app-listener.yaml"
       ]
@@ -111,7 +108,6 @@ let
       ++ values;
       tls = topology == "shared";
       testEnv = {
-        OPENSHELL_TEST_APP_LISTENER_CA = "/etc/openshell-test/app-listener-ca.crt";
         OPENSHELL_TEST_APP_LISTENER_DOMAIN = "services.example.com";
         OPENSHELL_TEST_APP_LISTENER_PORT = "9443";
         OPENSHELL_TEST_APP_LISTENER_TOPOLOGY = topology;
@@ -282,7 +278,6 @@ in
   })
   (k3sInstaller {
     name = "k3s-naming-upgrade-managed";
-    fixtures = [ "regcred" ];
     values = [
       "${ansible}/playbooks/files/k3s-values-naming-upgrade.yaml"
       (chartValues "values-workspace-managed.yaml")
@@ -291,7 +286,6 @@ in
   })
   (k3sInstaller {
     name = "k3s-workspace-managed";
-    fixtures = [ "regcred" ];
     values = [
       (chartValues "values-workspace-managed.yaml")
       (chartValues "values-credential-driver-kubernetes-secrets.yaml")

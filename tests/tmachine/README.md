@@ -231,6 +231,8 @@ Implementation fields go beside `name` for universal features or inside the sele
 
 Use `ubuntu-k3s-postgres` for `k3s-ha`, `k3s-shared-supervisor-ha`, `k3s-spire-node-local` and `k3s-session-migration`. For IPv6 HA, use `ubuntu-k3s-ipv6-postgres`. The `postgres` feature waits for PostgreSQL before the installer runs. Ansible still sets up OpenBao, SPIRE, the corporate proxy and the content guard at install time.
 
+`ubuntu-k3s-regcred` supplies the image pull Secret for managed workspaces and naming upgrades. `ubuntu-k3s-app-listener-tls` supplies the wildcard TLS Secret and test CA for the app-listener and service-router installers. The generated key is test-only and available to anyone with access to the cached layer.
+
 `ubuntu-k3s-autoscaling` uses the same Kubernetes runtime as `ubuntu-k3s`.
 Pair it with `k3s-autoscaling` for the
 `destructive/kubernetes-autoscaling` suite. Its pinned offline inputs include

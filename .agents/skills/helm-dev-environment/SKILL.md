@@ -945,7 +945,7 @@ nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
 The opt-in `deploy/helm/openshell/ci/values-app-listener.yaml` enables the
 supervisor listener at port 9443 without discovery or a proxy. Provision the
 operator TLS Secret and an ingress-client NetworkPolicy first
-(`tests/tmachine/ansible/playbooks/k3s-app-listener-tls.yaml` shows the
+(`tests/tmachine/features/app-listener-tls/generate.sh` shows the
 Secret). Keep the fixture disabled
 in default profiles. Dedicated and shared supervisors expose app ports on their
 Pod IPs without app Services. Select the member owning the sandbox; automatic
