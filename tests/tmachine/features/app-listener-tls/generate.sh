@@ -16,8 +16,15 @@ openssl x509 -req -in tls.csr -CA "$out/ca.crt" -CAkey ca.key -CAserial ca.srl -
     'basicConstraints=critical,CA:FALSE' \
     'extendedKeyUsage=serverAuth' \
     'subjectAltName=DNS:*.services.example.com')
+cat > "$out/secret.yaml" <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshell
+---
+EOF
 jq -n --rawfile cert tls.crt --rawfile key tls.key '{
   apiVersion: "v1", kind: "Secret", type: "kubernetes.io/tls",
   metadata: {name: "openshell-app-tls", namespace: "openshell"},
   stringData: {"tls.crt": $cert, "tls.key": $key}
-}' > "$out/secret.json"
+}' >> "$out/secret.yaml"

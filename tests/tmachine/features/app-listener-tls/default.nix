@@ -13,8 +13,8 @@ in
 {
   name = "app-listener-tls";
   k3s = {
-    namespace = "openshell";
-    manifests = [ "${tls}/secret.json" ];
+    # Keep the complete manifest and its matching CA in one cache entry.
+    manifests = [ "${tls}/secret.yaml" ];
     setup = pkgs.writeText "wait-app-listener-tls" ''
       #!/bin/sh
       exec k3s kubectl -n openshell wait --for=create secret/openshell-app-tls --timeout=60s
