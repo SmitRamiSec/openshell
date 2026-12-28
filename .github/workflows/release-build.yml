@@ -54,6 +54,7 @@ jobs:
         shell: nix develop -c bash -euo pipefail {0}
     outputs:
       cargo_version: ${{ steps.v.outputs.cargo }}
+      workloads: ${{ steps.v.outputs.workloads }}
       npm_version: ${{ steps.v.outputs.npm }}
       # Semver without 'v' prefix (e.g. 0.6.0), used for image tags and release body
       semver: ${{ steps.v.outputs.semver }}
@@ -103,7 +104,19 @@ jobs:
             echo "npm=$(uv run --no-project python tasks/scripts/release.py get-version --npm)"
             echo "semver=${RELEASE_TAG#v}"
             echo "source_sha=$(git rev-parse HEAD)"
+            # A qualified candidate may predate versioned workloads.
+            if [[ -f tests/workload/images.sh ]]; then echo "workloads=true"; fi
           } >> "$GITHUB_OUTPUT"
+
+  build-conformance:
+    needs: compute-versions
+    if: needs.compute-versions.outputs.workloads == 'true'
+    uses: ./.github/workflows/build-conformance.yml
+    with:
+      checkout-ref: ${{ needs.compute-versions.outputs.source_sha }}
+      release-tag: ${{ inputs.release-tag }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   build-binaries-linux:
     needs: compute-versions
@@ -130,12 +143,14 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   package-binaries:
-    needs: [compute-versions, build-binaries-linux, build-binaries-macos]
+    needs: [compute-versions, build-binaries-linux, build-binaries-macos, build-conformance]
+    if: ${{ !cancelled() && !failure() }}
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/package-release-binaries.yml
     with:
+      conformance: ${{ needs.compute-versions.outputs.workloads == 'true' }}
       checkout-ref: ${{ needs.compute-versions.outputs.source_sha }}
 
   build-images:

@@ -17,6 +17,11 @@
   become: true
   gather_facts: false
   vars:
+    workloads: "{{ query('ansible.builtin.varnames', '^openshell_workload_') | sort }}"
+    # A feature selects its workloads. Environments without a selection use Python.
+    image_inputs: >-
+      {{ ['openshell_gateway_image', 'openshell_sandbox_image', 'openshell_supervisor_image']
+         + (workloads or ['openshell_e2e_python_image']) }}
     k3s_tls: "{{ openshell_k3s_tls | default(false) | bool }}"
     k3s_agent_sandbox_manifest: >-
       {{ 'agent-sandbox-' ~ openshell_k3s_agent_sandbox ~ '.yaml'
@@ -41,19 +46,10 @@
 
     - name: Copy OpenShell images
       ansible.builtin.copy:
-        src: "{{ item.src }}"
-        dest: "/var/lib/openshell/artifacts/{{ item.name }}.tar"
+        src: "{{ lookup('ansible.builtin.vars', item) }}"
+        dest: "/var/lib/openshell/artifacts/{{ item }}.tar"
         mode: "0600"
-      loop:
-        - name: gateway
-          src: "{{ openshell_gateway_image }}"
-        - name: sandbox
-          src: "{{ openshell_sandbox_image }}"
-        - name: supervisor
-          src: "{{ openshell_supervisor_image }}"
-        # The testkit's python_image() sandbox workload.
-        - name: e2e-python
-          src: "{{ openshell_e2e_python_image }}"
+      loop: "{{ image_inputs }}"
 
     - name: Import OpenShell images into K3s
       ansible.builtin.command:
@@ -65,11 +61,7 @@
           - images
           - import
           - "/var/lib/openshell/artifacts/{{ item }}.tar"
-      loop:
-        - gateway
-        - sandbox
-        - supervisor
-        - e2e-python
+      loop: "{{ image_inputs }}"
 
     # Keep the chart's default image names while sharing archives with the
     # native Docker and Podman installers.
@@ -293,6 +285,14 @@
         owner: tmachine
         group: tmachine
         mode: "0644"
+
+    - name: Use the default Python workload
+      ansible.builtin.include_tasks: test-env.yaml
+      vars:
+        test_env_name: python
+        test_env_vars:
+          OPENSHELL_TEST_PYTHON_IMAGE: openshell/e2e-python:dev
+      when: workloads | length == 0
 
     - name: Publish the installer's test variables
       ansible.builtin.include_tasks: test-env.yaml

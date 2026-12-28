@@ -108,53 +108,16 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   # The conformance program, built once per architecture for the host lanes.
-  # It lives in its own workspace and is not released, so it is not part of
-  # build-binaries-linux.yml.
   build-conformance:
-    name: openshell-conformance (${{ matrix.triple }})
     needs: [pr_metadata]
     if: needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_any_e2e == 'true'
     permissions:
       contents: read
-    strategy:
-      matrix:
-        include:
-          - triple: x86_64-unknown-linux-musl
-            runner: ubuntu-24.04
-          - triple: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.pr_metadata.outputs.sha }}
-      - uses: ./.github/actions/setup-nix
-        with:
-          prepare-shell: "true"
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Build openshell-conformance
-        shell: nix develop -c bash -euo pipefail {0}
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-          TRIPLE: ${{ matrix.triple }}
-        run: |
-          cargo build --release --locked --target "$TRIPLE" \
-            --manifest-path tests/suites/conformance/Cargo.toml \
-            --bin openshell-conformance
-          binary="target/$TRIPLE/release/openshell-conformance"
-          # The program must run on any lane host.
-          tasks/scripts/verify-static-binary.sh "$binary"
-          # Fails if the program has no tests linked.
-          "$binary" list
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: openshell-conformance-${{ matrix.triple }}
-          path: target/${{ matrix.triple }}/release/openshell-conformance
-          compression-level: 0
-          retention-days: 5
-          if-no-files-found: error
+    uses: ./.github/workflows/build-conformance.yml
+    with:
+      checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   # The test bundles of the tmachine E2E suites rows that don't run
   # openshell-conformance, built once per run instead of in every row (see
@@ -184,6 +147,7 @@ jobs:
           cache-key: e2e-bundles-v1-x86_64-unknown-linux-musl
       - name: Build the bundles
         env:
+          OPENSHELL_WORKLOAD_TAG: ${{ needs.pr_metadata.outputs.sha }}
           # One target directory for every family, so later families reuse
           # testkit-ready and the dependencies the first one built. It is the
           # root target directory, which setup-rust caches.

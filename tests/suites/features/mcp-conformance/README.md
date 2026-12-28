@@ -53,8 +53,8 @@ nix run .#openshell-test-runner -- run \
   --family features --package mcp-conformance
 ```
 
-The environment sets `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE` to an image the
-gateway can create sandboxes from and `OPENSHELL_TEST_MCP_CONFORMANCE_RUNNER`
-to the unpacked runner directory. The suite fails if either is missing. The
+Set `OPENSHELL_TEST_MCP_CONFORMANCE_RUNNER` to the unpacked runner directory.
+`OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE` overrides the
+[matching workload image](../../../workload/README.md). The
 sandbox must reach the test host at `host.openshell.internal`, so the suite
 can run on any driver whose environment provides both.

@@ -111,6 +111,8 @@ rec {
   testImages = pkgs.writeShellApplication {
     name = "build-artifacts-test-images";
     runtimeInputs = [
+      pkgs.bash
+      pkgs.jq
       pkgs.coreutils
       pkgs.docker-client
       pkgs.git
@@ -121,25 +123,7 @@ rec {
       root=$(git rev-parse --show-toplevel)
       cd "$root"
 
-      docker build \
-        --platform linux/${dockerArch} \
-        --file tests/workload/Dockerfile \
-        --build-arg "PYTHON_VERSION=$(cat .python-version)" \
-        --tag openshell/e2e-python:dev \
-        tests/workload
-
-      docker build \
-        --platform linux/${dockerArch} \
-        --tag openshell/e2e-mcp-conformance:dev \
-        tests/suites/features/mcp-conformance/image
-
-      mkdir -p artifacts/images
-      docker save \
-        --output artifacts/images/openshell-e2e-python-dev.tar \
-        openshell/e2e-python:dev
-      docker save \
-        --output artifacts/images/openshell-e2e-mcp-conformance-dev.tar \
-        openshell/e2e-mcp-conformance:dev
+      bash tests/workload/images.sh archive ${dockerArch}
 
       # The mcp-conformance suite runs the upstream runner on the test host,
       # from the layout its README describes: the image's Node (Debian

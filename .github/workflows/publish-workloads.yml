@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Publish test workloads
+on:
+  workflow_call:
+    inputs:
+      source-sha:
+        required: true
+        type: string
+      release-tag:
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-workloads-${{ inputs.release-tag || inputs.source-sha }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.release-tag || inputs.source-sha }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source-sha }}
+      - run: bash tests/workload/images.sh build "${{ matrix.arch }}"
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: bash tests/workload/images.sh push "$TAG" "${{ matrix.arch }}"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source-sha }}
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish and check anonymous access to both platforms
+        run: bash tests/workload/images.sh merge "$TAG"

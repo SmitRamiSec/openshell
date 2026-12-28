@@ -47,6 +47,7 @@ let
   # build with. They get only these, not layers.nix or guest-inputs.nix, so
   # they stay self-contained.
   tmachineLib = {
+    k3sWorkload = import ./k3s-workload.nix;
     inherit (layers)
       unit
       homeDirs

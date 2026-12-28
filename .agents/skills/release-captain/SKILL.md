@@ -212,6 +212,7 @@ git worktree remove --force "$wt"
 | Symptom | Action |
 |---|---|
 | Transient infrastructure failure in a pre-release, including a registry push | After approval, `gh run rerun <run-id> --failed`. `Release` won't select the run until all of it passes. |
+| Anonymous workload image inspection fails on first publication | Ask a package owner to make the new GHCR workloads public. After approval, rerun failed jobs. The publisher preserves existing tags and checks anonymous access to both platforms again. |
 | Pre-release run ends in `startup_failure` | The workflow file is invalid at that commit. Fix it in a new `-pre.N` (Monday step 3). |
 | Code defect or `Cargo Deny` advisory | Rerunning won't help. Fix it in a new `-pre.N` (Monday step 3). |
 | Desktop bump missing or skipped | Check the bump run logs for missing `test-inputs:<core-sha>` or update failures. Scheduled runs skip closed bumps and revisions not ahead of the current pin. After resolving the cause, retry using [Tuesday step 5](#tuesday-cut-the-release)'s explicit-tag dispatch. |

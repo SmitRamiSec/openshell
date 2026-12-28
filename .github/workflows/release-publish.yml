@@ -45,6 +45,8 @@ defaults:
 jobs:
   assemble:
     name: Assemble Release Assets
+    outputs:
+      workloads: ${{ steps.conformance.outcome }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -86,6 +88,16 @@ jobs:
           path: release/
           merge-multiple: true
 
+      # Older qualified commits have no workload images or matching program.
+      - name: Download conformance archives
+        id: conformance
+        if: hashFiles('tests/workload/images.sh') != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: conformance-binary-*
+          path: release/
+          merge-multiple: true
+
       - name: Download prover binary artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -103,6 +115,10 @@ jobs:
         run: |
           set -euo pipefail
           cd release
+          if [[ "${{ steps.conformance.outcome }}" == success ]]; then
+            sha256sum openshell-conformance-{x86_64,aarch64}-unknown-linux-musl.tar.gz \
+              > openshell-conformance-checksums-sha256.txt
+          fi
           sha256sum -- \
             openshell-x86_64-unknown-linux-musl.tar.gz \
             openshell-aarch64-unknown-linux-musl.tar.gz \
@@ -145,6 +161,17 @@ jobs:
           path: release/
           retention-days: 5
           if-no-files-found: error
+
+  workloads:
+    needs: assemble
+    if: needs.assemble.outputs.workloads == 'success'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-workloads.yml
+    with:
+      source-sha: ${{ inputs.source-sha }}
+      release-tag: ${{ inputs.release-tag }}
 
   tag-ghcr-release:
     name: Publish Quay Images
@@ -354,7 +381,11 @@ jobs:
 
   release:
     name: Publish Release Assets
-    needs: [assemble, release-helm, sign-oci-artifacts]
+    needs: [assemble, workloads, release-helm, sign-oci-artifacts]
+    if: >-
+      !cancelled() && needs.assemble.result == 'success' &&
+      needs.release-helm.result == 'success' && needs.sign-oci-artifacts.result == 'success' &&
+      needs.workloads.result == needs.assemble.outputs.workloads
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -375,7 +406,7 @@ jobs:
           path: release/
 
       # Installer-visible packages are uploaded only after images and the chart.
-      - name: Prune removed VM checksum asset
+      - name: Check existing release assets and prune removed VM checksum
         if: ${{ !inputs.is-prerelease }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
@@ -390,6 +421,16 @@ jobs:
                 return;
               }
               throw err;
+            }
+            // A partial upload must not mix archives and checksums from different builds.
+            const existing = release.data.assets.filter(a => a.name.startsWith('openshell-conformance-'));
+            if (existing.length > 0 && existing.length < 3) {
+              for (const asset of existing) {
+                const { stdout } = await exec.getExecOutput('sha256sum', [`release/${asset.name}`]);
+                if (asset.digest !== `sha256:${stdout.split(' ')[0]}`) {
+                  throw new Error(`${asset.name} differs; retry with the original release-assets artifact.`);
+                }
+              }
             }
             for (const asset of release.data.assets) {
               if (asset.name === 'openshell-driver-vm-checksums-sha256.txt') {
@@ -425,6 +466,7 @@ jobs:
           # A rerun uploads only missing assets and keeps published ones.
           overwrite_files: false
           files: |
+            ${{ needs.workloads.result == 'success' && 'release/openshell-conformance-*' || '' }}
             release/openshell-x86_64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-apple-darwin.tar.gz

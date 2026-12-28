@@ -8,7 +8,7 @@
   muslTarget,
 }:
 let
-  # Every installer loads the sandbox workload image tests run python3 in.
+  # K3s uses this fallback only when no feature selects a workload.
   e2ePythonImage = "images/openshell-e2e-python-dev.tar";
   k3sInputs = {
     openshell_cli_binary = "binaries/${muslTarget}/openshell";
