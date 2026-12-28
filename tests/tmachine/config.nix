@@ -86,6 +86,7 @@ let
       ;
   };
 
+  python = tmachineLib.workload "e2e-python";
   bases = {
     # The stock distro and the boot layers only, with no runtime or other
     # packages: for testing that installing OpenShell's packages pulls in
@@ -101,6 +102,7 @@ let
     ubuntu-docker-rootful = {
       machine = "ubuntu";
       runtime = "docker";
+      images = [ python ];
       rootless = false;
       layers = [
         layers.boot.ubuntu
@@ -115,7 +117,7 @@ let
         layers.baseK3s
       ];
       runtime = "k3s";
-      images = layers.k3sImages;
+      images = layers.k3sImages ++ [ python ];
     };
     ubuntu-k3s-autoscaling = {
       machine = "ubuntu";
@@ -125,11 +127,12 @@ let
         layers.baseK3s
         autoscaling.fixtures
       ];
-      images = autoscaling.images;
+      images = autoscaling.images ++ [ python ];
     };
     fedora-podman-rootful = {
       machine = "fedora";
       runtime = "podman";
+      images = [ python ];
       rootless = false;
       layers = [
         layers.boot.fedora
@@ -140,6 +143,7 @@ let
     fedora-podman-rootless = {
       machine = "fedora";
       runtime = "podman";
+      images = [ python ];
       rootless = true;
       layers = [
         layers.boot.fedora
@@ -163,32 +167,14 @@ let
     )
   ) featureFiles;
 
-  # Workloads needed by the suites in ci-matrix.yaml. Features can also
-  # supply their own images, as mcp-conformance does.
-  python = tmachineLib.workload "e2e-python";
-  environmentImages = {
-    ubuntu-k3s = [ python ];
-    ubuntu-k3s-autoscaling = [ python ];
-    ubuntu-k3s-additional-ca = [ python ];
-    ubuntu-k3s-ipv6 = [ python ];
-    ubuntu-k3s-otlp = [ python ];
-  };
-
   # Core boot-tests the bases and runs each feature on k3s. Desktop
   # composes its own environments from the container bases.
   environments =
-    pkgs.lib.mapAttrsToList (
-      name: base:
-      mkEnvironment {
-        inherit name base;
-        images = environmentImages.${name} or [ ];
-      }
-    ) bases
+    pkgs.lib.mapAttrsToList (name: base: mkEnvironment { inherit name base; }) bases
     ++ pkgs.lib.mapAttrsToList (
       name: feature:
       mkEnvironment {
         name = "ubuntu-k3s-${name}";
-        images = environmentImages."ubuntu-k3s-${name}" or [ ];
         base = bases.ubuntu-k3s;
         features = [ feature ];
       }

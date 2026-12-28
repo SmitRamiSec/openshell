@@ -109,7 +109,6 @@ in
       consumer = library.mkEnvironment {
         name = "consumer";
         base = bases.ubuntu-docker-rootful;
-        images = [ (library.workload "e2e-python") ];
         features = [
           features.keycloak
           consumerFile
@@ -177,10 +176,7 @@ in
         images = fixtureImages ++ [ (library.workload "e2e-mcp-conformance") ];
       };
       both = workloadEnv bases.fedora-podman-rootless {
-        images = [
-          (library.workload "e2e-python")
-          (library.workload "e2e-mcp-conformance")
-        ];
+        images = [ (library.workload "e2e-mcp-conformance") ];
         features = [ features.mcp-conformance ];
       };
       k3sConsumer = library.mkEnvironment {
@@ -249,11 +245,11 @@ in
       consumer.images.inputs.openshell_workload_e2e_python == "images/openshell-e2e-python-dev.tar";
     assert
       consumer.images.vars.openshell_test_env_OPENSHELL_TEST_PYTHON_IMAGE == "openshell/e2e-python:dev";
-    assert !(mcp.images.inputs ? openshell_workload_e2e_python);
+    assert mcp.images.inputs ? openshell_workload_e2e_python;
     assert mcp.install.inputs ? mcp_conformance_runner;
     assert
       mixed.disk.drvPath == (workloadEnv bases.ubuntu-k3s { images = fixtureImages; }).disk.drvPath;
-    assert builtins.attrNames mixed.images.inputs == [ "openshell_workload_e2e_mcp_conformance" ];
+    assert mixed.images == mcp.images;
     assert
       mcp.images.inputs.openshell_workload_e2e_mcp_conformance
       == "images/openshell-e2e-mcp-conformance-dev.tar";
@@ -262,10 +258,8 @@ in
     assert
       both.images.vars.openshell_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
       == "openshell/e2e-mcp-conformance:dev";
-    assert !((workloadEnv bases.ubuntu-k3s { images = [ ]; }) ? images);
-    assert !((workloadEnv bases.ubuntu-k3s { }) ? images);
-    assert !((workloadEnv bases.ubuntu-k3s { images = fixtureImages; }) ? images);
-    assert !((workloadEnv bases.ubuntu-k3s { features = [ split ]; }) ? images);
+    assert !((workloadEnv bases.ubuntu { }) ? images);
+    assert (workloadEnv bases.ubuntu-k3s { features = [ split ]; }).images == consumer.images;
     assert
       !(builtins.tryEval (workloadEnv bases.ubuntu-k3s { images = [ (library.workload "unknown") ]; }))
       .success;

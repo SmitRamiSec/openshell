@@ -4,14 +4,13 @@
 # their own environments; the flake exports it as `flakeModules.tmachine`:
 #
 #   imports = [ inputs.openshell.flakeModules.tmachine ];
-#   perSystem = { system, ... }: { tmachine = {
+#   perSystem.tmachine = {
 #     environments.ubuntu-docker-rootful-additional-ca = {
 #       base = "ubuntu-docker-rootful";   # core's base by name, or an attrset
 #       features = [ "additional-ca" ];   # core's features by name, or attrsets
-#       images = [ (inputs.openshell.lib.${system}.tmachine.tmachineLib.workload "e2e-python") ];
 #     };
 #     installers = [ "binaries" ];
-#   }; };
+#   };
 #
 # It sets legacyPackages.tmachine-envs and packages.tmachine,
 # openshell-test-runner, openshell-test-runner-prebuilt and

@@ -122,21 +122,16 @@ A repository on [flake-parts](https://flake.parts) imports core's module and lis
   outputs = inputs: inputs.flake-parts.lib.mkFlake { inherit inputs; } {
     systems = [ "x86_64-linux" "aarch64-darwin" ];
     imports = [ inputs.openshell.flakeModules.tmachine ];
-    perSystem = { system, ... }:
-    let
-      python = inputs.openshell.lib.${system}.tmachine.tmachineLib.workload "e2e-python";
-    in {
+    perSystem = { system, ... }: {
       tmachine = {
         environments = {
           ubuntu-docker-rootful-additional-ca = {
             base = "ubuntu-docker-rootful";          # one of core's bases, or a base attrset
             features = [ "additional-ca" ];          # core's features by name, or your own attrsets
-            images = [ python ];
           };
           fedora-podman-rootless-otlp = {
             base = "fedora-podman-rootless";
             features = [ "otlp" ];
-            images = [ python ];
           };
         };
         installers = [ "binaries" ];             # core's by name, or your own attrsets
@@ -178,19 +173,16 @@ The wrapper keeps a temporary Nix GC root for the selected environment through i
 
 Environment and feature install hooks may share an input or variable name only when they declare the same value.
 
-Add [sandbox workloads](../workload/README.md) to `images` on an environment or feature:
+The Docker, Podman and K3s bases include `e2e-python`. Environments and
+features can add [sandbox workloads](../workload/README.md) through `images`:
 
 ```nix
-images = [
-  (tmachineLib.workload "e2e-python")
-  (tmachineLib.workload "e2e-mcp-conformance")
-];
+images = [ (tmachineLib.workload "e2e-mcp-conformance") ];
 ```
 
 The installer loads the host-built archives into Docker, the gateway user's
 Podman store, or K3s containerd and sets the test image overrides. Files with
-`path` and `src` still go on the inputs disk. Declare every workload the
-suite needs, including Python. Omitting `images` adds no workloads.
+`path` and `src` still go on the inputs disk.
 An installer with playbooks receives the declared archives and overrides.
 The `none` installer runs fixture hooks without resolving workload archives.
 

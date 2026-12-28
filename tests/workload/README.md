@@ -33,7 +33,7 @@ images. The MCP suite also requires its [host runner](../suites/features/mcp-con
    `ghcr.io/ai-openshell/openshell/e2e-sample`. For offline runs,
    add `images = [ (tmachineLib.workload "e2e-sample") ];` to the tmachine environment or feature.
    Docker, Podman and K3s load the selected archives and publish the overrides.
-   Include `(tmachineLib.workload "e2e-python")` if the suite also needs Python. See the
+   Their bases already include `e2e-python`. See the
    [MCP feature](../tmachine/features/mcp-conformance.nix) for extra fixtures.
 3. On first publication, a package owner must make the new GHCR package
    public if it starts private. Publication checks both architectures without

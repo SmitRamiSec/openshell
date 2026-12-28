@@ -37,7 +37,7 @@ rec {
   #
   # - base: one of `bases`, or the same shape: `machine` ("ubuntu" or
   #   "fedora"), `layers` (file layers), and optional `runtime` ("docker",
-  #   "podman", "k3s"), `rootless` and `images` (for the inputs disk).
+  #   "podman", "k3s"), `rootless` and `images` (as in feature.images).
   # - features: feature attrsets (`features`, or your own; see
   #   README.md, Adding a feature, for the fields); nested lists are flattened.
   #   A feature that can't run on the base fails here, naming both.
