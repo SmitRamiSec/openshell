@@ -177,8 +177,8 @@ Add [sandbox workloads](../workload/README.md) to `images` on an environment or 
 
 ```nix
 images = [
-  (tmachineLib.workload "python")
-  (tmachineLib.workload "mcp-conformance")
+  (tmachineLib.workload "e2e-python")
+  (tmachineLib.workload "e2e-mcp-conformance")
 ];
 ```
 

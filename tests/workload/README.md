@@ -3,29 +3,37 @@
 
 # E2E workload images
 
-Testkit passes `ghcr.io/ai-openshell/openshell/e2e-<name>` to the driver by
-default. Docker and Kubernetes resolve an omitted tag to `latest`.
+The Python and MCP suites use `ghcr.io/ai-openshell/openshell/e2e-python`
+and `ghcr.io/ai-openshell/openshell/e2e-mcp-conformance`, respectively.
+Docker and Kubernetes resolve an omitted tag to `latest`.
 The [workload publisher](../../.github/workflows/publish-workloads.yml) updates
 `latest` from `main` after checking both Linux amd64 and arm64. For a
 specific build, append `:<full-commit-sha>` to the repository name.
 
 Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
 to a complete image reference to override the default. Offline tmachine
-installers use these overrides to select preloaded `openshell/e2e-<name>:dev`
+installers use these overrides to select preloaded `openshell/<name>:dev`
 images. The MCP suite also requires its [host runner](../suites/features/mcp-conformance/README.md).
 
 ## Add a suite image
 
-1. Add `sample.context = "tests/suites/features/sample/image";` to
-   [images.nix](images.nix). Use lowercase letters, digits and hyphens.
-   Both Nix and testkit derive `OPENSHELL_TEST_SAMPLE_IMAGE` from the name,
-   replacing hyphens with underscores. Set `buildArgs` for Docker build arguments.
+1. Add the image to [images.nix](images.nix) using its exact repository name:
+
+   ```nix
+   e2e-sample = {
+     context = "tests/suites/features/sample/image";
+     override = "OPENSHELL_TEST_SAMPLE_IMAGE";
+   };
+   ```
+
+   Set `buildArgs` for Docker build arguments.
    `nix run .#workload-images -- archive` saves `images/openshell-e2e-sample-dev.tar`
    under `artifacts/`. The publisher builds both architectures natively.
-2. Use `testkit::workload_image("sample")` in the suite. For offline runs,
-   add `images = [ (tmachineLib.workload "sample") ];` to the tmachine environment or feature.
+2. In the suite, read `OPENSHELL_TEST_SAMPLE_IMAGE` and default to
+   `ghcr.io/ai-openshell/openshell/e2e-sample`. For offline runs,
+   add `images = [ (tmachineLib.workload "e2e-sample") ];` to the tmachine environment or feature.
    Docker, Podman and K3s load the selected archives and publish the overrides.
-   Include `(tmachineLib.workload "python")` if the suite also needs Python. See the
+   Include `(tmachineLib.workload "e2e-python")` if the suite also needs Python. See the
    [MCP feature](../tmachine/features/mcp-conformance.nix) for extra fixtures.
 3. On first publication, a package owner must make the new GHCR package
    public if it starts private. Publication checks both architectures without

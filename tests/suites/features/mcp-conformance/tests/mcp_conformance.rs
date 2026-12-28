@@ -91,7 +91,10 @@ const EVERYTHING_CLIENT: &str = "everything-client.ts";
 /// (a file in `examples/clients/typescript`) for it. Fails unless the runner
 /// passes the scenario.
 async fn run_scenario(cx: &Context, scenario: &str, client: &'static str) -> Result {
-    let image = testkit::workload_image("mcp-conformance");
+    let image = std::env::var("OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE")
+        .ok()
+        .filter(|image| !image.trim().is_empty())
+        .unwrap_or_else(|| "ghcr.io/ai-openshell/openshell/e2e-mcp-conformance".to_owned());
     let runner = PathBuf::from(testkit::required_env(
         RUNNER_ENV,
         "the directory with the upstream MCP conformance runner and its Node",

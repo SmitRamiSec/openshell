@@ -139,7 +139,7 @@ rec {
       hooks = map checkHook (lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install) applied));
       imageHooks =
         map (entry: (checkFields "images" [ "install" ] entry).install) installImages
-        ++ lib.optional defaultPython (workload "python").install;
+        ++ lib.optional defaultPython (workload "e2e-python").install;
       mergeHookValues =
         group: field:
         lib.zipAttrsWith (

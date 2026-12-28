@@ -175,7 +175,7 @@ rec {
       # bookworm's glibc, which the Ubuntu test host's glibc runs), the built
       # runner and the suite's files.
       runner=$(mktemp -d)
-      container=$(docker create ${workloads.mcp-conformance.local})
+      container=$(docker create ${workloads.e2e-mcp-conformance.local})
       trap 'docker rm "$container" >/dev/null; rm -rf "$runner"' EXIT
       mkdir -p "$runner/bin"
       docker cp "$container:/usr/local/bin/node" "$runner/bin/node"

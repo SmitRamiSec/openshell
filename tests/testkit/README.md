@@ -98,8 +98,8 @@ fails. A killed test process skips cleanup, so names are unique to the run.
 - `testkit::python_image()` for sandboxes that run `python3`, curl, git, or
   openssl: `OPENSHELL_TEST_PYTHON_IMAGE`, or the latest published
   [workload image](../workload/README.md). A Python override must run `python3`
-  from one of `testkit::PYTHON_BINARIES`. Use `testkit::workload_image(name)`
-  for other suite images.
+  from one of `testkit::PYTHON_BINARIES`. Define suite-specific images in the
+  [suite](../workload/README.md#add-a-suite-image).
 - `cx.cli([...])` to run the installed CLI against the same gateway, with
   the same `success()`, `failure()` and `expect_stdout()` as exec output,
   plus `json()`, and `report_text()` for matching a wrapped error report.

@@ -4,25 +4,25 @@
 let
   # Docker contexts are relative to the checkout root.
   images = {
-    python = {
+    e2e-python = {
       context = "tests/workload";
+      override = "OPENSHELL_TEST_PYTHON_IMAGE";
       buildArgs.PYTHON_VERSION = lib.trim (builtins.readFile ../../.python-version);
     };
-    mcp-conformance.context = "tests/suites/features/mcp-conformance/image";
+    e2e-mcp-conformance = {
+      context = "tests/suites/features/mcp-conformance/image";
+      override = "OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE";
+    };
   };
 in
 lib.mapAttrs (
   name: image:
-  let
-    key = lib.replaceStrings [ "-" ] [ "_" ] name;
-  in
   assert builtins.match "[a-z0-9]+(-[a-z0-9]+)*" name != null;
   image
   // {
-    inherit key;
-    override = "OPENSHELL_TEST_${lib.toUpper key}_IMAGE";
-    local = "openshell/e2e-${name}:dev";
-    remote = "ghcr.io/ai-openshell/openshell/e2e-${name}";
-    archive = "images/openshell-e2e-${name}-dev.tar";
+    key = lib.replaceStrings [ "-" ] [ "_" ] name;
+    local = "openshell/${name}:dev";
+    remote = "ghcr.io/ai-openshell/openshell/${name}";
+    archive = "images/openshell-${name}-dev.tar";
   }
 ) images

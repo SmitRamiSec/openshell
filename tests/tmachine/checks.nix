@@ -173,12 +173,12 @@ in
       mcp = workloadEnv bases.ubuntu-k3s { features = [ features.mcp-conformance ]; };
       fixtureImages = split.k3s.images;
       mixed = workloadEnv bases.ubuntu-k3s {
-        images = fixtureImages ++ [ (library.workload "mcp-conformance") ];
+        images = fixtureImages ++ [ (library.workload "e2e-mcp-conformance") ];
       };
       both = workloadEnv bases.fedora-podman-rootless {
         images = [
-          (library.workload "python")
-          (library.workload "mcp-conformance")
+          (library.workload "e2e-python")
+          (library.workload "e2e-mcp-conformance")
         ];
         features = [ features.mcp-conformance ];
       };
@@ -244,17 +244,20 @@ in
     ) "none" false;
     assert local.install.vars.mode == "local" && local.images == [ ];
     assert cluster.install == null && cluster.images == split.k3s.images;
-    assert consumer.images.inputs.openshell_workload_python == "images/openshell-e2e-python-dev.tar";
-    assert !(mcp.images.inputs ? openshell_workload_python);
+    assert
+      consumer.images.inputs.openshell_workload_e2e_python == "images/openshell-e2e-python-dev.tar";
+    assert
+      consumer.images.vars.openshell_test_env_OPENSHELL_TEST_PYTHON_IMAGE == "openshell/e2e-python:dev";
+    assert !(mcp.images.inputs ? openshell_workload_e2e_python);
     assert mcp.install.inputs ? mcp_conformance_runner;
     assert
       mixed.disk.drvPath == (workloadEnv bases.ubuntu-k3s { images = fixtureImages; }).disk.drvPath;
-    assert builtins.attrNames mixed.images.inputs == [ "openshell_workload_mcp_conformance" ];
+    assert builtins.attrNames mixed.images.inputs == [ "openshell_workload_e2e_mcp_conformance" ];
     assert
-      mcp.images.inputs.openshell_workload_mcp_conformance
+      mcp.images.inputs.openshell_workload_e2e_mcp_conformance
       == "images/openshell-e2e-mcp-conformance-dev.tar";
-    assert both.images.inputs ? openshell_workload_python;
-    assert both.images.inputs ? openshell_workload_mcp_conformance;
+    assert both.images.inputs ? openshell_workload_e2e_python;
+    assert both.images.inputs ? openshell_workload_e2e_mcp_conformance;
     assert
       both.images.vars.openshell_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
       == "openshell/e2e-mcp-conformance:dev";
@@ -405,7 +408,7 @@ in
         podman = {
           base = "fedora-podman-rootless";
           features = [ "otlp" ];
-          images = [ (library.workload "mcp-conformance") ];
+          images = [ (library.workload "e2e-mcp-conformance") ];
         };
       };
       envs = consumer.legacyPackages.${system}.tmachine-envs;
