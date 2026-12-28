@@ -412,19 +412,30 @@ jobs:
         with:
           script: |
             const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+            const tag = process.env.RELEASE_TAG;
             let release;
             try {
-              release = await github.rest.repos.getReleaseByTag({ owner, repo, tag: process.env.RELEASE_TAG });
+              ({ data: release } = await github.rest.repos.getReleaseByTag({ owner, repo, tag }));
             } catch (err) {
-              if (err.status === 404) {
-                core.info(`No existing ${process.env.RELEASE_TAG} release; skipping VM checksum pruning.`);
-                return;
+              if (err.status !== 404) throw err;
+              // Match action-gh-release's draft lookup: two pages, published first, then lowest ID.
+              const matches = [];
+              for (const page of [1, 2]) {
+                const { data } = await github.rest.repos.listReleases({ owner, repo, per_page: 100, page });
+                matches.push(...data.filter(r => r.tag_name === tag));
+                if (data.length < 100) break;
               }
-              throw err;
+              release = matches.sort((a, b) => a.draft - b.draft || a.id - b.id)[0];
+              if (!release) return;
             }
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              owner, repo, release_id: release.id, per_page: 100
+            });
             // A partial upload must not mix archives and checksums from different builds.
-            const existing = release.data.assets.filter(a => a.name.startsWith('openshell-conformance-'));
-            if (existing.length > 0 && existing.length < 3) {
+            const expected = ['x86_64-unknown-linux-musl.tar.gz', 'aarch64-unknown-linux-musl.tar.gz',
+              'checksums-sha256.txt'].map(s => `openshell-conformance-${s}`);
+            const existing = assets.filter(a => a.state === 'uploaded' && expected.includes(a.name));
+            if (existing.length < expected.length) {
               for (const asset of existing) {
                 const { stdout } = await exec.getExecOutput('sha256sum', [`release/${asset.name}`]);
                 if (asset.digest !== `sha256:${stdout.split(' ')[0]}`) {
@@ -432,7 +443,7 @@ jobs:
                 }
               }
             }
-            for (const asset of release.data.assets) {
+            for (const asset of assets) {
               if (asset.name === 'openshell-driver-vm-checksums-sha256.txt') {
                 core.info(`Deleting removed VM checksum asset: ${asset.name}`);
                 await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
