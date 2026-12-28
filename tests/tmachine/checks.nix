@@ -244,20 +244,21 @@ in
     ) "none" false;
     assert local.install.vars.mode == "local" && local.images == [ ];
     assert cluster.install == null && cluster.images == split.k3s.images;
-    assert consumer.install.inputs.openshell_workload_python == "images/openshell-e2e-python-dev.tar";
-    assert !(mcp.install.inputs ? openshell_workload_python);
+    assert consumer.images.inputs.openshell_workload_python == "images/openshell-e2e-python-dev.tar";
+    assert !(mcp.images.inputs ? openshell_workload_python);
+    assert mcp.install.inputs ? mcp_conformance_runner;
     assert
       mixed.disk.drvPath == (workloadEnv bases.ubuntu-k3s { images = fixtureImages; }).disk.drvPath;
-    assert builtins.attrNames mixed.install.inputs == [ "openshell_workload_mcp_conformance" ];
+    assert builtins.attrNames mixed.images.inputs == [ "openshell_workload_mcp_conformance" ];
     assert
-      mcp.install.inputs.openshell_workload_mcp_conformance
+      mcp.images.inputs.openshell_workload_mcp_conformance
       == "images/openshell-e2e-mcp-conformance-dev.tar";
-    assert both.install.inputs ? openshell_workload_python;
-    assert both.install.inputs ? openshell_workload_mcp_conformance;
+    assert both.images.inputs ? openshell_workload_python;
+    assert both.images.inputs ? openshell_workload_mcp_conformance;
     assert
-      both.install.vars.openshell_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
+      both.images.vars.openshell_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
       == "openshell/e2e-mcp-conformance:dev";
-    assert !((workloadEnv bases.ubuntu-k3s { images = [ ]; }) ? install);
+    assert !((workloadEnv bases.ubuntu-k3s { images = [ ]; }) ? images);
     assert
       !(builtins.tryEval (workloadEnv bases.ubuntu-k3s { images = [ (library.workload "unknown") ]; }))
       .success;

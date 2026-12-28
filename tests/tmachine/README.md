@@ -187,6 +187,8 @@ Podman store, or K3s containerd and sets the test image overrides. Files with
 `path` and `src` still go on the inputs disk. Container environments default
 to Python when the environment omits `images` and no feature or base supplies
 a workload. Set `images = [ ];` on the environment to skip that default.
+Custom installers that import these archives set `loads_images = true;`.
+The `none` installer runs fixture hooks without resolving image archives.
 
 ## Add a base
 

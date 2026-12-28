@@ -139,13 +139,12 @@ rec {
         "inputs"
         "vars"
       ];
-      hooks = map checkHook (
-        lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install) applied)
-        ++ map (entry: (checkFields "images" [ "install" ] entry).install) installImages
-        ++ lib.optional defaultPython (workload "python").install
-      );
+      hooks = map checkHook (lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install) applied));
+      imageHooks =
+        map (entry: (checkFields "images" [ "install" ] entry).install) installImages
+        ++ lib.optional defaultPython (workload "python").install;
       mergeHookValues =
-        field:
+        group: field:
         lib.zipAttrsWith (
           key: values:
           let
@@ -159,26 +158,27 @@ rec {
             lib.foldl' (path: v: builtins.appendContext path (builtins.getContext "${v}")) "${first}" rest
           else
             first
-        ) (map (hook: hook.${field} or { }) hooks);
-      mergedInstall = {
-        playbooks = lib.concatMap (hook: hook.playbooks or [ ]) hooks;
-        inputs = mergeHookValues "inputs";
-        vars = mergeHookValues "vars";
+        ) (map (hook: hook.${field} or { }) group);
+      mergeHooks = group: {
+        playbooks = lib.concatMap (hook: hook.playbooks or [ ]) group;
+        inputs = mergeHookValues group "inputs";
+        vars = mergeHookValues group "vars";
       };
+      setup =
+        lib.optionalAttrs (hooks != [ ]) { install = mergeHooks hooks; }
+        // lib.optionalAttrs (imageHooks != [ ]) { images = mergeHooks imageHooks; };
     in
-    builtins.deepSeq [ helmOwners mergedInstall.inputs ] (
-      builtins.deepSeq mergedInstall.vars (
-        {
-          inherit name;
-          disk = assemble.mkBootFiles {
-            # .github/actions/setup-nix/action.yml excludes this prefix from Cachix.
-            name = "tmachine-env-${name}";
-            inherit image inputs;
-            layers = base.layers ++ lib.concatMap (a: a.layers) applied;
-          };
-        }
-        // lib.optionalAttrs (hooks != [ ]) { install = mergedInstall; }
-      )
+    builtins.deepSeq [ helmOwners setup ] (
+      {
+        inherit name;
+        disk = assemble.mkBootFiles {
+          # .github/actions/setup-nix/action.yml excludes this prefix from Cachix.
+          name = "tmachine-env-${name}";
+          inherit image inputs;
+          layers = base.layers ++ lib.concatMap (a: a.layers) applied;
+        };
+      }
+      // setup
     );
 
   # A repository's tmachine: its config and the `tmachine` and
