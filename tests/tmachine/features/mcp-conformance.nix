@@ -4,7 +4,7 @@
 { tmachineLib, ... }:
 {
   name = "mcp-conformance";
-  workloads = [ "mcp-conformance" ];
+  images = [ (tmachineLib.workload "mcp-conformance") ];
   install = {
     playbooks = [ "${tmachineLib.ansible}/playbooks/mcp-conformance.yaml" ];
     inputs.mcp_conformance_runner = "test-fixtures/mcp-conformance-runner.tar.gz";

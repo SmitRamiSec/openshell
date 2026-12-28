@@ -7,7 +7,7 @@
 {
   pkgs,
   qemu,
-  images,
+  distroImages,
   assemble,
   mkInputsDisk,
   applyFeature,
@@ -21,6 +21,21 @@ rec {
   # inventory and roles next to itself, in the store.
   ansible = ./ansible;
 
+  # Host-built images arrive through install inputs, after the boot disk is built.
+  workload =
+    name:
+    let
+      manifest = builtins.fromJSON (builtins.readFile ../workload/images.json);
+      entry = pkgs.lib.findFirst (
+        item: item.name == name
+      ) (throw "tmachine: unknown workload ${name}") manifest;
+      key = builtins.replaceStrings [ "-" ] [ "_" ] name;
+    in
+    {
+      install.inputs."openshell_workload_${key}" = "images/openshell-e2e-${name}-dev.tar";
+      install.vars."openshell_test_env_${entry.override}" = "openshell/e2e-${name}:dev";
+    };
+
   # An environment: a base plus features.
   #
   # - base: one of `bases`, or the same shape: `machine` ("ubuntu" or
@@ -31,8 +46,7 @@ rec {
   #   A feature that can't run on the base fails here, naming both.
   # - install: an optional hook ({ playbooks; inputs; vars; }) run when
   #   OpenShell is installed, merged with the features' hooks.
-  # - workloads: names from tests/workload/images.json, in addition to
-  #   feature requirements. Container environments default to Python.
+  # - images: additional images in the same format as feature.images.
   #
   # `disk` links the distro disk, kernel, initrd and optional image inputs
   # alongside the ordered files to extract on first boot.
@@ -41,38 +55,22 @@ rec {
       name,
       base,
       features ? [ ],
-      workloads ? null,
+      images ? null,
       install ? null,
     }:
     let
       lib = pkgs.lib;
-      image = images.${base.machine};
+      image = distroImages.${base.machine};
       target = {
         runtime = base.runtime or null;
         rootless = base.rootless or false;
       };
       applied = map (feature: applyFeature feature target) (lib.flatten features);
-      required = lib.concatMap (a: a.workloads) applied;
-      selected =
-        if workloads != null then
-          workloads ++ required
-        else if required != [ ] then
-          required
-        else
-          lib.optional (target.runtime != null) "python";
-      manifest = builtins.fromJSON (builtins.readFile ../workload/images.json);
-      workloadHook =
-        workload:
-        let
-          entry = lib.findFirst (
-            item: item.name == workload
-          ) (throw "environment ${name}: unknown workload ${workload}") manifest;
-          key = builtins.replaceStrings [ "-" ] [ "_" ] workload;
-        in
-        {
-          inputs."openshell_workload_${key}" = "images/openshell-e2e-${workload}-dev.tar";
-          vars."openshell_test_env_${entry.override}" = "openshell/e2e-${workload}:dev";
-        };
+      dependencies =
+        base.images or [ ] ++ lib.concatMap (a: a.images) applied ++ lib.optionals (images != null) images;
+      diskImages = lib.filter (entry: !(entry ? install)) dependencies;
+      installImages = lib.filter (entry: entry ? install) dependencies;
+      defaultPython = images == null && installImages == [ ] && target.runtime != null;
       checkFields =
         kind: fields: item:
         let
@@ -134,16 +132,18 @@ rec {
           acc
         else
           throw "environment ${name}: two features put different files at ${entry.path} on the inputs disk"
-      ) [ ] (base.images or [ ] ++ lib.concatMap (a: a.images or [ ]) applied);
+      ) [ ] diskImages;
       inputs = if imageList == [ ] then null else mkInputsDisk imageList;
       checkHook = checkFields "install" [
         "playbooks"
         "inputs"
         "vars"
       ];
-      hooks =
-        map checkHook (lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install or null) applied))
-        ++ map workloadHook (lib.unique selected);
+      hooks = map checkHook (
+        lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install) applied)
+        ++ map (entry: (checkFields "images" [ "install" ] entry).install) installImages
+        ++ lib.optional defaultPython (workload "python").install
+      );
       mergeHookValues =
         field:
         lib.zipAttrsWith (

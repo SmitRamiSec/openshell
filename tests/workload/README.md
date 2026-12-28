@@ -22,9 +22,9 @@ SHA **when compiling**. The MCP suite also requires its [host runner](../suites/
    `Dockerfile`. The shared host build saves `images/openshell-e2e-sample-dev.tar`
    under `artifacts/`. The publisher builds both architectures natively.
 2. Use `testkit::workload_image("sample")` in the suite. For offline runs,
-   set `workloads = [ "sample" ];` on the tmachine environment or feature.
+   add `images = [ (tmachineLib.workload "sample") ];` to the tmachine environment or feature.
    Docker, Podman and K3s load the selected archives and publish the overrides.
-   Include `"python"` if the suite also needs Python. See the
+   Include `(tmachineLib.workload "python")` if the suite also needs Python. See the
    [MCP feature](../tmachine/features/mcp-conformance.nix) for extra fixtures.
 3. On first publication, a package owner must make the new GHCR package
    public if it starts private. Publication checks both architectures without

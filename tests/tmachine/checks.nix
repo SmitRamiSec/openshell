@@ -171,8 +171,15 @@ in
           // args
         );
       mcp = workloadEnv bases.ubuntu-k3s { features = [ features.mcp-conformance ]; };
+      fixtureImages = split.k3s.images;
+      mixed = workloadEnv bases.ubuntu-k3s {
+        images = fixtureImages ++ [ (library.workload "mcp-conformance") ];
+      };
       both = workloadEnv bases.fedora-podman-rootless {
-        workloads = [ "python" ];
+        images = [
+          (library.workload "python")
+          (library.workload "mcp-conformance")
+        ];
         features = [ features.mcp-conformance ];
       };
       k3sConsumer = library.mkEnvironment {
@@ -240,6 +247,9 @@ in
     assert consumer.install.inputs.openshell_workload_python == "images/openshell-e2e-python-dev.tar";
     assert !(mcp.install.inputs ? openshell_workload_python);
     assert
+      mixed.disk.drvPath == (workloadEnv bases.ubuntu-k3s { images = fixtureImages; }).disk.drvPath;
+    assert builtins.attrNames mixed.install.inputs == [ "openshell_workload_mcp_conformance" ];
+    assert
       mcp.install.inputs.openshell_workload_mcp_conformance
       == "images/openshell-e2e-mcp-conformance-dev.tar";
     assert both.install.inputs ? openshell_workload_python;
@@ -247,8 +257,10 @@ in
     assert
       both.install.vars.openshell_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
       == "openshell/e2e-mcp-conformance:dev";
-    assert !((workloadEnv bases.ubuntu-k3s { workloads = [ ]; }) ? install);
-    assert !(builtins.tryEval (workloadEnv bases.ubuntu-k3s { workloads = [ "unknown" ]; })).success;
+    assert !((workloadEnv bases.ubuntu-k3s { images = [ ]; }) ? install);
+    assert
+      !(builtins.tryEval (workloadEnv bases.ubuntu-k3s { images = [ (library.workload "unknown") ]; }))
+      .success;
     assert hooksAgree "inputs" "first";
     assert !(hooksAgree "inputs" "other");
     assert !(hooksAgree "vars" "other");
@@ -392,7 +404,7 @@ in
         podman = {
           base = "fedora-podman-rootless";
           features = [ "otlp" ];
-          workloads = [ "mcp-conformance" ];
+          images = [ (library.workload "mcp-conformance") ];
         };
       };
       envs = consumer.legacyPackages.${system}.tmachine-envs;

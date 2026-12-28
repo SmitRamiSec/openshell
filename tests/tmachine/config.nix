@@ -57,16 +57,17 @@ let
     inherit (packages) mkPackageLayer;
     # A pinned container image: { name, tag, digest, hash.{aarch64,x86_64} }.
     inherit (guestInputs) image;
+    inherit (library) workload;
     # Core's Ansible tree, for install hooks: "${ansible}/playbooks/...".
     inherit ansible;
   };
   tmachine = pkgs.callPackage ./. { };
   testRunnerUnwrapped = pkgs.callPackage ../runner { };
   library = import ./lib.nix {
+    distroImages = images;
     inherit
       pkgs
       qemu
-      images
       assemble
       tmachine
       testRunnerUnwrapped

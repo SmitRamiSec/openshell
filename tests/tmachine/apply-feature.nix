@@ -17,7 +17,6 @@ let
     "nativeBuildInputs"
     "extraBuild"
     "images"
-    "workloads"
     "install"
   ];
   containerFields = [
@@ -172,7 +171,6 @@ else
       }
       ++ clusterSpec.images or [ ];
     install = feature.install or null;
-    workloads = feature.workloads or [ ];
     # OpenShell chart values, which mkEnvironment checks don't collide with
     # another feature's.
     helmValues = clusterSpec.helmValues or { };

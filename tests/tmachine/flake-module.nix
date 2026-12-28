@@ -45,9 +45,9 @@ in
                   type = types.listOf coreOrOwn;
                   default = [ ];
                 };
-                workloads = mkOption {
-                  description = "Test workload images to load alongside any required by features.";
-                  type = types.nullOr (types.listOf types.str);
+                images = mkOption {
+                  description = "Additional images, as in feature.images.";
+                  type = types.nullOr (types.listOf types.raw);
                   default = null;
                 };
                 install = mkOption {
@@ -102,7 +102,7 @@ in
                 inherit name;
                 base = named "base" t.bases env.base;
                 features = map (named "feature" t.features) env.features;
-                inherit (env) install workloads;
+                inherit (env) install images;
               }
             ) cfg.environments;
             installers = map (named "installer" t.installers) cfg.installers;
