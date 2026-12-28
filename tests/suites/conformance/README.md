@@ -29,31 +29,9 @@ openshell-conformance run --junit results.xml
   `host.openshell.internal`. A remote Kubernetes cluster generally cannot do
   this ([#5409](https://github.com/ai-openshell/openshell/issues/5409)).
 - The driver must be able to start the default sandbox image and the
-  [Python workload image](../../workload/README.md). Published programs
-  select the matching GHCR image by release tag or full development SHA.
-  For a mirror or offline use, set `OPENSHELL_TEST_PYTHON_IMAGE` on the
-  test host to the mirrored or preloaded image reference.
+  [Python workload image](../../workload/README.md).
 
-#### Download and verify the Linux binaries
-
-On Linux x86_64 or aarch64, use the GitHub CLI to download both archives
-from [Releases](https://github.com/ai-openshell/openshell/releases).
-Run in a fresh directory with Bash. Enter the gateway's release tag or
-`dev` for the latest development build:
-
-```shell
-read -rp 'OpenShell release tag: ' tag
-target="$(uname -m)-unknown-linux-musl"
-gh release download "$tag" --repo ai-openshell/openshell \
-  --pattern "openshell-$target.tar.gz" --pattern openshell-checksums-sha256.txt \
-  --pattern "openshell-conformance-$target.tar.gz" --pattern openshell-conformance-checksums-sha256.txt &&
-  sha256sum --check --ignore-missing openshell{,-conformance}-checksums-sha256.txt &&
-  tar -xzf "openshell-$target.tar.gz" &&
-  tar -xzf "openshell-conformance-$target.tar.gz" &&
-  export PATH="$PWD:$PATH"
-```
-
-#### Optional: build from source
+#### Build from source
 
 If you need to build the binaries, follow the [build prerequisites](../../../CONTRIBUTING.md)
 and run these commands in Bash:
@@ -69,14 +47,25 @@ cargo build --locked --manifest-path tests/suites/conformance/Cargo.toml --bin o
 export PATH="$CARGO_TARGET_DIR/debug:$PATH"
 ```
 
-Local builds default to `openshell/e2e-python:dev`. Set the image override
-above or build the image from the checkout with a local container engine:
+#### Select the workload image
+
+The `main` CI conformance program selects the Python image by commit SHA.
+For a local build, point the driver at the published image for your checkout:
 
 ```shell
+export OPENSHELL_TEST_PYTHON_IMAGE="ghcr.io/ai-openshell/openshell/e2e-python:$(git rev-parse HEAD)"
+```
+
+If that commit has no published image, build it locally instead:
+
+```shell
+export OPENSHELL_TEST_PYTHON_IMAGE=openshell/e2e-python:dev
 tasks/scripts/e2e-build-workload.sh
 ```
 
-If the driver uses a separate image store, load `openshell/e2e-python:dev` there.
+If the driver uses a separate image store, load `openshell/e2e-python:dev`
+there or push it to a registry the driver can pull from. For a registry,
+export `OPENSHELL_TEST_PYTHON_IMAGE` with the full image reference on the test host.
 
 ### Select a gateway
 

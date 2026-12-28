@@ -86,13 +86,6 @@ jobs:
           path: release/
           merge-multiple: true
 
-      - name: Download conformance archives
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: conformance-binary-*
-          path: release/
-          merge-multiple: true
-
       - name: Download prover binary artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -110,8 +103,6 @@ jobs:
         run: |
           set -euo pipefail
           cd release
-          sha256sum openshell-conformance-{x86_64,aarch64}-unknown-linux-musl.tar.gz \
-            > openshell-conformance-checksums-sha256.txt
           sha256sum -- \
             openshell-x86_64-unknown-linux-musl.tar.gz \
             openshell-aarch64-unknown-linux-musl.tar.gz \
@@ -154,16 +145,6 @@ jobs:
           path: release/
           retention-days: 5
           if-no-files-found: error
-
-  workloads:
-    needs: assemble
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/publish-workloads.yml
-    with:
-      source-sha: ${{ inputs.source-sha }}
-      release-tag: ${{ inputs.release-tag }}
 
   tag-ghcr-release:
     name: Publish Quay Images
@@ -373,7 +354,7 @@ jobs:
 
   release:
     name: Publish Release Assets
-    needs: [assemble, workloads, release-helm, sign-oci-artifacts]
+    needs: [assemble, release-helm, sign-oci-artifacts]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -394,48 +375,23 @@ jobs:
           path: release/
 
       # Installer-visible packages are uploaded only after images and the chart.
-      - name: Check existing release assets and prune removed VM checksum
+      - name: Prune removed VM checksum asset
         if: ${{ !inputs.is-prerelease }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
-            const tag = process.env.RELEASE_TAG;
             let release;
             try {
-              ({ data: release } = await github.rest.repos.getReleaseByTag({ owner, repo, tag }));
+              release = await github.rest.repos.getReleaseByTag({ owner, repo, tag: process.env.RELEASE_TAG });
             } catch (err) {
-              if (err.status !== 404) throw err;
-              // Match action-gh-release's draft lookup: two pages, published first, then lowest ID.
-              const matches = [];
-              for (const page of [1, 2]) {
-                const { data } = await github.rest.repos.listReleases({ owner, repo, per_page: 100, page });
-                matches.push(...data.filter(r => r.tag_name === tag));
-                if (data.length < 100) break;
+              if (err.status === 404) {
+                core.info(`No existing ${process.env.RELEASE_TAG} release; skipping VM checksum pruning.`);
+                return;
               }
-              release = matches.sort((a, b) => a.draft - b.draft || a.id - b.id)[0];
-              if (!release) return;
+              throw err;
             }
-            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
-              owner, repo, release_id: release.id, per_page: 100
-            });
-            // A partial upload must not mix archives and checksums from different builds.
-            const expected = ['x86_64-unknown-linux-musl.tar.gz', 'aarch64-unknown-linux-musl.tar.gz',
-              'checksums-sha256.txt'].map(s => `openshell-conformance-${s}`);
-            const existing = assets.filter(a => expected.includes(a.name));
-            const incomplete = existing.find(a => a.state !== 'uploaded');
-            if (incomplete) {
-              throw new Error(`Remove incomplete upload ${incomplete.name} from release ${release.id} before retrying.`);
-            }
-            if (existing.length < expected.length) {
-              for (const asset of existing) {
-                const { stdout } = await exec.getExecOutput('sha256sum', [`release/${asset.name}`]);
-                if (asset.digest !== `sha256:${stdout.split(' ')[0]}`) {
-                  throw new Error(`${asset.name} differs; retry with the original release-assets artifact.`);
-                }
-              }
-            }
-            for (const asset of assets) {
+            for (const asset of release.data.assets) {
               if (asset.name === 'openshell-driver-vm-checksums-sha256.txt') {
                 core.info(`Deleting removed VM checksum asset: ${asset.name}`);
                 await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
@@ -469,7 +425,6 @@ jobs:
           # A rerun uploads only missing assets and keeps published ones.
           overwrite_files: false
           files: |
-            release/openshell-conformance-*
             release/openshell-x86_64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-unknown-linux-musl.tar.gz
             release/openshell-aarch64-apple-darwin.tar.gz

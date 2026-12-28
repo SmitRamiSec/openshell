@@ -2,24 +2,18 @@
 
 name: Publish test workloads
 on:
-  workflow_call:
-    inputs:
-      source-sha:
-        required: true
-        type: string
-      release-tag:
-        type: string
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: publish-workloads-${{ inputs.release-tag || inputs.source-sha }}
+  group: publish-workloads-${{ github.sha }}
   cancel-in-progress: false
-
-env:
-  TAG: ${{ inputs.release-tag || inputs.source-sha }}
 
 jobs:
   build:
@@ -32,7 +26,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.source-sha }}
       - uses: ./.github/actions/setup-nix
       - run: nix run .#workload-images -- build
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -40,7 +33,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: nix run .#workload-images -- push "$TAG"
+      - run: nix run .#workload-images -- push "$GITHUB_SHA"
 
   publish:
     needs: build
@@ -50,7 +43,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.source-sha }}
       - uses: ./.github/actions/setup-nix
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -58,4 +50,4 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish and check anonymous access to both platforms
-        run: nix run .#workload-images -- merge "$TAG"
+        run: nix run .#workload-images -- merge "$GITHUB_SHA"

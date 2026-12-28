@@ -29,16 +29,15 @@ pub fn python_image() -> String {
     workload_image("python")
 }
 
-/// Resolve a workload by name. Published programs embed
-/// their release tag or full commit SHA; local builds use the host-built tag.
+/// CI builds can embed the source SHA. Local builds use the host-built tag.
 pub fn workload_image(name: &str) -> String {
-    resolve(name, option_env!("OPENSHELL_WORKLOAD_TAG"), image_from_env)
+    resolve(name, option_env!("OPENSHELL_WORKLOAD_SHA"), image_from_env)
 }
 
-fn resolve(name: &str, tag: Option<&str>, lookup: impl FnOnce(&str) -> Option<String>) -> String {
+fn resolve(name: &str, sha: Option<&str>, lookup: impl FnOnce(&str) -> Option<String>) -> String {
     let key = name.replace('-', "_").to_ascii_uppercase();
-    lookup(&format!("OPENSHELL_TEST_{key}_IMAGE")).unwrap_or_else(|| match tag {
-        Some(tag) => format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{tag}"),
+    lookup(&format!("OPENSHELL_TEST_{key}_IMAGE")).unwrap_or_else(|| match sha {
+        Some(sha) => format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{sha}"),
         None => format!("openshell/e2e-{name}:dev"),
     })
 }
@@ -60,18 +59,16 @@ fn workload_references() {
             resolve(name, None, |_| None),
             format!("openshell/e2e-{name}:dev")
         );
-        for tag in ["v1.2.3", sha] {
-            assert_eq!(
-                resolve(name, Some(tag), |_| None),
-                format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{tag}")
-            );
-            assert_eq!(
-                resolve(name, Some(tag), |key| {
-                    assert_eq!(key, variable);
-                    Some("mirror:local".into())
-                }),
-                "mirror:local"
-            );
-        }
+        assert_eq!(
+            resolve(name, Some(sha), |_| None),
+            format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{sha}")
+        );
+        assert_eq!(
+            resolve(name, Some(sha), |key| {
+                assert_eq!(key, variable);
+                Some("mirror:local".into())
+            }),
+            "mirror:local"
+        );
     }
 }

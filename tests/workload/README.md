@@ -3,16 +3,17 @@
 
 # E2E workload images
 
-When you [run conformance](../suites/conformance/README.md#running-it), the
-driver pulls `ghcr.io/ai-openshell/openshell/e2e-python:<tag>` during sandbox
-creation. Published programs embed the release tag (including `v`) or full
-development SHA. Linux amd64 and arm64 use the same reference.
+The [workload publisher](../../.github/workflows/publish-workloads.yml) runs
+independently of releases. It tags Linux amd64 and arm64 images with the
+full commit SHA. The conformance program in the `main` test inputs uses
+`ghcr.io/ai-openshell/openshell/e2e-python:<sha>` by default.
 
 Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
 to a complete image reference to use a mirror or preloaded image. Local Cargo
 builds default to `openshell/e2e-<name>:dev`. To build against published
-images, set `OPENSHELL_WORKLOAD_TAG` to the exact release tag or published
-SHA **when compiling**. The MCP suite also requires its [host runner](../suites/features/mcp-conformance/README.md).
+images, set `OPENSHELL_WORKLOAD_SHA` to a published commit SHA **when compiling**.
+If publication is pending or failed, use an override. The MCP suite also
+requires its [host runner](../suites/features/mcp-conformance/README.md).
 
 ## Add a suite image
 
