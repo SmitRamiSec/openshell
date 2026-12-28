@@ -8,9 +8,9 @@
 //! helpers, such as CLI processes, cannot outlive it.
 
 use std::io;
-use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -136,59 +136,8 @@ fn signal_group(child: &Child, signal: libc::c_int) {
     }
 }
 
-static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static SUSPEND: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn on_suspend(_: libc::c_int) {
-    SUSPEND.store(true, Ordering::SeqCst);
-}
-
-extern "C" fn on_stop(signal: libc::c_int) {
-    PENDING_SIGNAL.store(signal, Ordering::SeqCst);
+extern "C" fn on_stop(_signal: libc::c_int) {
     STOP_REQUESTS.fetch_add(1, Ordering::SeqCst);
-}
-
-/// Isolate the runner from terminal signals so it receives each cancellation
-/// only through us. Let nextest shut down its own tests before cleanup.
-pub fn run_nextest(command: &mut Command) -> io::Result<ExitStatus> {
-    install_stop_handlers()?;
-    install_handler(libc::SIGTSTP, on_suspend)?;
-    let child = spawn(command)?;
-    let runner = pid(&child);
-    loop {
-        // Unlike Child::try_wait, WUNTRACED also reports a completed stop.
-        let mut status = 0;
-        // SAFETY: wait only for our child, with a valid status pointer.
-        let result =
-            unsafe { libc::waitpid(runner, &raw mut status, libc::WUNTRACED | libc::WNOHANG) };
-        if result == -1 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
-        }
-        if result == runner {
-            if !libc::WIFSTOPPED(status) {
-                return Ok(ExitStatus::from_raw(status));
-            }
-            // Report the job stopped only after nextest has paused its tests.
-            // SAFETY: raise targets us and the stopped runner is unreaped.
-            unsafe {
-                libc::raise(libc::SIGSTOP);
-                libc::kill(runner, libc::SIGCONT);
-            }
-        }
-        let signal = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
-        if signal != 0 {
-            // SAFETY: the child has not been reaped, so its PID cannot be reused.
-            unsafe { libc::kill(runner, signal) };
-        } else if SUSPEND.swap(false, Ordering::SeqCst) {
-            // SAFETY: the runner is unreaped.
-            unsafe { libc::kill(runner, libc::SIGTSTP) };
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
 }
 
 /// Count `SIGINT`, `SIGTERM`, and `SIGHUP` as stop requests instead of dying.
@@ -196,21 +145,16 @@ pub fn run_nextest(command: &mut Command) -> io::Result<ExitStatus> {
 /// only the supervisor, which must stop the test.
 pub fn install_stop_handlers() -> io::Result<()> {
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        install_handler(signal, on_stop)?;
-    }
-    Ok(())
-}
-
-fn install_handler(signal: libc::c_int, handler: extern "C" fn(libc::c_int)) -> io::Result<()> {
-    // SAFETY: the handler only touches an atomic, which is
-    // async-signal-safe.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = handler as *const () as libc::sighandler_t;
-        action.sa_flags = libc::SA_RESTART;
-        libc::sigemptyset(&raw mut action.sa_mask);
-        if libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == -1 {
-            return Err(io::Error::last_os_error());
+        // SAFETY: the handler only touches an atomic, which is
+        // async-signal-safe.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_stop as *const () as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&raw mut action.sa_mask);
+            if libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == -1 {
+                return Err(io::Error::last_os_error());
+            }
         }
     }
     Ok(())

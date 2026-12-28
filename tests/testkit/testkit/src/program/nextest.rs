@@ -12,6 +12,10 @@ use std::process::{Command, ExitCode};
 use serde_json::json;
 
 pub fn run(package: &str, binary: &str, args: Vec<OsString>) -> io::Result<ExitCode> {
+    // Stay in the foreground group: nextest receives terminal signals directly.
+    // Catch cancellation here so we can wait for it and clean up the metadata.
+    #[cfg(unix)]
+    super::process::install_stop_handlers()?;
     let dir = tempfile::tempdir()?;
     write(dir.path(), package, binary)?;
     let mut command = Command::new("cargo-nextest");
@@ -21,11 +25,7 @@ pub fn run(package: &str, binary: &str, args: Vec<OsString>) -> io::Result<ExitC
         .arg("--binaries-metadata")
         .arg(dir.path().join("binaries-metadata.json"))
         .args(args);
-    #[cfg(unix)]
-    let status = super::process::run_nextest(&mut command);
-    #[cfg(not(unix))]
-    let status = command.status();
-    let status = status.map_err(|error| {
+    let status = command.status().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             let message = format!(
                 "cargo-nextest not found on PATH; install it from https://nexte.st/docs/installation/ \

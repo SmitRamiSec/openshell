@@ -92,6 +92,10 @@ on `PATH`. The shortcut forwards arguments to `cargo-nextest nextest run`,
 streams its output and returns its exit status. Use an absolute path for
 `OPENSHELL_BIN` if overriding the CLI: nextest runs tests in a temporary workspace.
 
+On Unix, Ctrl-C cancels the foreground job. Ctrl-Z suspends it and `fg`
+resumes it. Automation should signal the job's process group to cancel it.
+Signaling only the wrapper PID can leave nextest running.
+
 ```shell
 openshell-conformance nextest --test-threads 4
 openshell-conformance nextest -E 'test(cli_create_exec_list_delete)'

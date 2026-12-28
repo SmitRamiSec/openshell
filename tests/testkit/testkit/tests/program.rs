@@ -137,7 +137,10 @@ mod unix {
         },
     ];
 
-    pub static CHECKS: [Test; 16] = [
+    pub static CHECKS: [Test; 15] = [
+        check("nextest_foreground_job", || {
+            Box::pin(async { nextest_foreground_job() })
+        }),
         check("nextest_interface", || {
             Box::pin(async { nextest_interface() })
         }),
@@ -156,12 +159,6 @@ mod unix {
         }),
         check("sigterm_is_followed_by_sigkill", || {
             Box::pin(async { sigterm_is_followed_by_sigkill() })
-        }),
-        check("nextest_forwards_cancellation", || {
-            Box::pin(async { nextest_forwards_cancellation() })
-        }),
-        check("nextest_job_control", || {
-            Box::pin(async { nextest_job_control() })
         }),
         check("interrupt_stops_the_test_and_the_run", || {
             Box::pin(async { interrupt_stops_the_test_and_the_run() })
@@ -426,17 +423,21 @@ mod unix {
         assert!(stderr(&run).contains("TIMEOUT fixture::ignores_sigterm"));
     }
 
-    fn nextest_job_control() {
+    fn nextest_foreground_job() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
         let runner = dir.path().join("cargo-nextest");
+        // Simulate Ctrl-Z and, after foreground resume, Ctrl-C for the job.
         std::fs::write(
             &runner,
             r#"#!/bin/sh
-trap 'echo pausing >> progress; kill -STOP $$; echo resumed >> progress; exit 42' TSTP
+trap 'test -f "$4" && exit 42; exit 1' INT
 echo running > progress
 kill -TSTP -$PPID
-for i in 1 2 3 4 5; do /bin/sleep 1; done
+echo resumed >> progress
+kill -INT -$PPID
 exit 1
 "#,
         )
@@ -446,57 +447,25 @@ exit 1
             .process_group(0)
             .current_dir(dir.path())
             .env("PATH", dir.path())
+            .env("TMPDIR", &scratch)
             .spawn()
             .unwrap();
         let pid = libc::pid_t::try_from(child.id()).unwrap();
         let mut status = 0;
-        // SAFETY: wait for our own child with a valid status pointer.
+        // SAFETY: wait for our child with a valid status pointer.
         assert_eq!(
             unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED) },
             pid
         );
         assert!(libc::WIFSTOPPED(status));
         let progress = || std::fs::read_to_string(dir.path().join("progress")).unwrap();
-        let stopped = progress();
-        std::thread::sleep(Duration::from_millis(100));
         let paused = progress();
-        // SAFETY: resume our stopped child.
-        unsafe { libc::kill(pid, libc::SIGCONT) };
+        // SAFETY: resume the process group we created above.
+        unsafe { libc::kill(-pid, libc::SIGCONT) };
         assert_eq!(child.wait().unwrap().code(), Some(42));
-        assert_eq!(stopped, "running\npausing\n");
-        assert_eq!(paused, stopped);
-        assert_eq!(progress(), "running\npausing\nresumed\n");
-    }
-
-    fn nextest_forwards_cancellation() {
-        use std::os::unix::fs::PermissionsExt as _;
-        for (signal, target) in [("TERM", "$PPID"), ("INT", "-$PPID")] {
-            let dir = tempfile::tempdir().unwrap();
-            let runner = dir.path().join("cargo-nextest");
-            let scratch = dir.path().join("scratch");
-            std::fs::create_dir(&scratch).unwrap();
-            // Signal the wrapper alone, then simulate Ctrl-C to its process group.
-            std::fs::write(
-                &runner,
-                format!(
-                    r#"#!/bin/sh
-trap 'test -f "$4" && exit 42' {signal}
-kill -{signal} {target}
-for i in 1 2 3 4 5; do /bin/sleep 1; done
-exit 1
-"#
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let mut command = program("fixtures", &["nextest"]);
-            command
-                .process_group(0)
-                .env("PATH", dir.path())
-                .env("TMPDIR", &scratch);
-            assert_eq!(output(command).status.code(), Some(42));
-            assert!(scratch.read_dir().unwrap().next().is_none());
-        }
+        assert_eq!(paused, "running\n");
+        assert_eq!(progress(), "running\nresumed\n");
+        assert!(scratch.read_dir().unwrap().next().is_none());
     }
 
     fn interrupt_stops_the_test_and_the_run() {
