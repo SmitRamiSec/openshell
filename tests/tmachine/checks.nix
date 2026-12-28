@@ -109,6 +109,7 @@ in
       consumer = library.mkEnvironment {
         name = "consumer";
         base = bases.ubuntu-docker-rootful;
+        images = [ (library.workload "e2e-python") ];
         features = [
           features.keycloak
           consumerFile
@@ -262,6 +263,9 @@ in
       both.images.vars.openshell_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
       == "openshell/e2e-mcp-conformance:dev";
     assert !((workloadEnv bases.ubuntu-k3s { images = [ ]; }) ? images);
+    assert !((workloadEnv bases.ubuntu-k3s { }) ? images);
+    assert !((workloadEnv bases.ubuntu-k3s { images = fixtureImages; }) ? images);
+    assert !((workloadEnv bases.ubuntu-k3s { features = [ split ]; }) ? images);
     assert
       !(builtins.tryEval (workloadEnv bases.ubuntu-k3s { images = [ (library.workload "unknown") ]; }))
       .success;

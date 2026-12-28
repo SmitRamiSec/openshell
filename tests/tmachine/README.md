@@ -122,16 +122,21 @@ A repository on [flake-parts](https://flake.parts) imports core's module and lis
   outputs = inputs: inputs.flake-parts.lib.mkFlake { inherit inputs; } {
     systems = [ "x86_64-linux" "aarch64-darwin" ];
     imports = [ inputs.openshell.flakeModules.tmachine ];
-    perSystem = { system, ... }: {
+    perSystem = { system, ... }:
+    let
+      python = inputs.openshell.lib.${system}.tmachine.tmachineLib.workload "e2e-python";
+    in {
       tmachine = {
         environments = {
           ubuntu-docker-rootful-additional-ca = {
             base = "ubuntu-docker-rootful";          # one of core's bases, or a base attrset
             features = [ "additional-ca" ];          # core's features by name, or your own attrsets
+            images = [ python ];
           };
           fedora-podman-rootless-otlp = {
             base = "fedora-podman-rootless";
             features = [ "otlp" ];
+            images = [ python ];
           };
         };
         installers = [ "binaries" ];             # core's by name, or your own attrsets
@@ -156,7 +161,7 @@ The module wraps `lib.<system>.tmachine`, which you can also use directly:
 | `bases` | Core's base environments (`ubuntu`, `fedora`, `ubuntu-docker-rootful`, `ubuntu-k3s`, `fedora-podman-rootful`, `fedora-podman-rootless`) |
 | `features` | Core's features, by name |
 | `tmachineLib` | The helpers features use for their files and images (see "Adding a feature") |
-| `mkEnvironment { name, base, features ? [], images ? null, install ? null }` | An environment: a base, features, images and an optional install hook |
+| `mkEnvironment { name, base, features ? [], images ? [], install ? null }` | An environment: a base, features, images and an optional install hook |
 | `mkTmachine { environments, installers, testsuites, envsAttr ? "tmachine-envs" }` | The config and the wrappers: `tmachine`, `testRunner` (without toolchains), `mkTestRunner`, and `environments`, the disks by name |
 | `installers`, `testsuites` | Core's installers (such as `binaries`, `none`, the k3s ones) and testsuites (`shell`, `boot`), by name |
 | `ansible` | Core's Ansible tree, for playbooks: `"${ansible}/playbooks/<playbook>.yaml"` |
@@ -184,11 +189,10 @@ images = [
 
 The installer loads the host-built archives into Docker, the gateway user's
 Podman store, or K3s containerd and sets the test image overrides. Files with
-`path` and `src` still go on the inputs disk. Container environments default
-to Python when the environment omits `images` and no feature or base supplies
-a workload. Set `images = [ ];` on the environment to skip that default.
-Custom installers that import these archives set `loads_images = true;`.
-The `none` installer runs fixture hooks without resolving image archives.
+`path` and `src` still go on the inputs disk. Declare every workload the
+suite needs, including Python. Omitting `images` adds no workloads.
+An installer with playbooks receives the declared archives and overrides.
+The `none` installer runs fixture hooks without resolving workload archives.
 
 ## Add a base
 

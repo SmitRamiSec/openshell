@@ -28,15 +28,15 @@ pub async fn install(
         .flat_map(|hook| &hook.playbooks)
         .cloned()
         .collect();
-    // Boot-only sessions have no playbooks to consume environment inputs.
-    if playbooks.is_empty() {
-        return Ok(env_disk.rootfs());
-    }
     let extra_vars = ExtraVars::resolve(
         hooks.clone().flat_map(|hook| &hook.inputs),
         hooks.flat_map(|hook| &hook.vars),
     )
     .with_context(|| format!("installer {}", installer.name))?;
+
+    if playbooks.is_empty() && extra_vars.is_empty() {
+        return Ok(env_disk.rootfs());
+    }
 
     let hash = install_hash(env_disk, &playbooks, &extra_vars)?;
     cached_install_disk(env_disk, &hash, &playbooks, &extra_vars).await

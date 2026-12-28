@@ -163,14 +163,32 @@ let
     )
   ) featureFiles;
 
+  # Workloads needed by the suites in ci-matrix.yaml. Features can also
+  # supply their own images, as mcp-conformance does.
+  python = tmachineLib.workload "e2e-python";
+  environmentImages = {
+    ubuntu-k3s = [ python ];
+    ubuntu-k3s-autoscaling = [ python ];
+    ubuntu-k3s-additional-ca = [ python ];
+    ubuntu-k3s-ipv6 = [ python ];
+    ubuntu-k3s-otlp = [ python ];
+  };
+
   # Core boot-tests the bases and runs each feature on k3s. Desktop
   # composes its own environments from the container bases.
   environments =
-    pkgs.lib.mapAttrsToList (name: base: mkEnvironment { inherit name base; }) bases
+    pkgs.lib.mapAttrsToList (
+      name: base:
+      mkEnvironment {
+        inherit name base;
+        images = environmentImages.${name} or [ ];
+      }
+    ) bases
     ++ pkgs.lib.mapAttrsToList (
       name: feature:
       mkEnvironment {
         name = "ubuntu-k3s-${name}";
+        images = environmentImages."ubuntu-k3s-${name}" or [ ];
         base = bases.ubuntu-k3s;
         features = [ feature ];
       }

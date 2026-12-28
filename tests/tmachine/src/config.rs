@@ -23,7 +23,7 @@ pub struct Environment {
     /// the commit under test (e.g., `middleware-http-hooks`).
     #[serde(default)]
     pub install: Option<Playbooks>,
-    /// Host-built archives and overrides for installers that load images.
+    /// Host-built archives and overrides used by the installer's playbooks.
     #[serde(default)]
     pub images: Option<Playbooks>,
 }
@@ -40,8 +40,6 @@ pub struct Playbooks {
 #[derive(Clone, Deserialize)]
 pub struct Installer {
     pub name: String,
-    #[serde(default)]
-    pub loads_images: bool,
     #[serde(flatten)]
     pub hook: Playbooks,
 }
@@ -51,10 +49,12 @@ impl Installer {
         &'a self,
         env: &'a Environment,
     ) -> impl Iterator<Item = &'a Playbooks> + Clone {
-        env.install
-            .iter()
-            .chain(env.images.iter().filter(|_| self.loads_images))
-            .chain([&self.hook])
+        // Fixture hooks also run under `none`, which has no installer playbooks.
+        let images = env
+            .images
+            .as_ref()
+            .filter(|_| !self.hook.playbooks.is_empty());
+        env.install.iter().chain(images).chain([&self.hook])
     }
 }
 
@@ -81,7 +81,7 @@ fn fixture_setup_is_independent_of_image_loading() {
         installer.hooks(&env).next().unwrap().playbooks,
         [PathBuf::from("boot.yaml")]
     );
-    installer.loads_images = true;
+    installer.hook.playbooks.push("gateway.yaml".into());
     assert_eq!(inputs(&installer), ["fixture", "image"]);
 }
 

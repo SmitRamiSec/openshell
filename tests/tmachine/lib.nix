@@ -52,7 +52,7 @@ rec {
       name,
       base,
       features ? [ ],
-      images ? null,
+      images ? [ ],
       install ? null,
     }:
     let
@@ -63,11 +63,9 @@ rec {
         rootless = base.rootless or false;
       };
       applied = map (feature: applyFeature feature target) (lib.flatten features);
-      dependencies =
-        base.images or [ ] ++ lib.concatMap (a: a.images) applied ++ lib.optionals (images != null) images;
+      dependencies = base.images or [ ] ++ lib.concatMap (a: a.images) applied ++ images;
       diskImages = lib.filter (entry: !(entry ? install)) dependencies;
       installImages = lib.filter (entry: entry ? install) dependencies;
-      defaultPython = images == null && installImages == [ ] && target.runtime != null;
       checkFields =
         kind: fields: item:
         let
@@ -137,9 +135,7 @@ rec {
         "vars"
       ];
       hooks = map checkHook (lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install) applied));
-      imageHooks =
-        map (entry: (checkFields "images" [ "install" ] entry).install) installImages
-        ++ lib.optional defaultPython (workload "e2e-python").install;
+      imageHooks = map (entry: (checkFields "images" [ "install" ] entry).install) installImages;
       mergeHookValues =
         group: field:
         lib.zipAttrsWith (

@@ -40,7 +40,6 @@ let
     assert agentSandbox == null || guestInputs.agentSandboxReleases ? ${agentSandbox};
     {
       inherit name;
-      loads_images = true;
       playbooks = map (fixture: "${ansible}/playbooks/k3s-${fixture}.yaml") fixtures ++ [
         "${ansible}/playbooks/openshell-k3s.yaml"
         "${ansible}/playbooks/installer-env.yaml"
@@ -124,7 +123,6 @@ let
   # such gateway, so core has no rows on this installer.
   binariesInstaller = {
     name = "binaries";
-    loads_images = true;
     playbooks = [
       "${ansible}/playbooks/openshell.yaml"
       "${ansible}/playbooks/gateway.yaml"
