@@ -25,5 +25,5 @@ openshell-testkit = { path = "../../../testkit/testkit" }
 prost-types = "0.14"
 serde_json = "1"
 spire-support = { path = "../../../support/spire" }
-tokio = { version = "1.43", features = ["macros"] }
+tokio = { version = "1.43", features = ["macros", "process", "time"] }
 url = "2"

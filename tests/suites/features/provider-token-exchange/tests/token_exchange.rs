@@ -251,7 +251,7 @@ async fn independent_grants_across_sandboxes(cx: &mut Context) -> testkit::Resul
         register(cx, &cluster, a).await?,
         register(cx, &cluster, b).await?,
     ];
-    let authorities = Bundle::from_env(subjects, endpoint)?;
+    let authorities = Bundle::fetch(subjects, endpoint).await?;
     bundle.get_or_init(|| authorities);
 
     let mut after_first = None;
@@ -488,14 +488,41 @@ struct Bundle {
 }
 
 impl Bundle {
-    fn from_env(subjects: [String; 2], endpoint: String) -> Result<Self> {
-        let path = testkit::required_env(
-            "OPENSHELL_TEST_SPIRE_BUNDLE",
-            "the SPIRE server's public bundle",
-        )?;
-        let bytes = std::fs::read(path).context("read SPIRE bundle")?;
+    async fn fetch(subjects: [String; 2], endpoint: String) -> Result<Self> {
+        // A cached install disk may predate the current signing key.
+        let kubeconfig = testkit::required_env(kube_support::KUBECONFIG_ENV, "the test cluster")?;
+        let spire = Spire::from_env()?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::new("kubectl")
+                .env("KUBECONFIG", kubeconfig)
+                .args([
+                    "-n",
+                    spire.namespace(),
+                    "exec",
+                    "statefulset/spire-server",
+                    "-c",
+                    "spire-server",
+                    "--",
+                    "/opt/spire/bin/spire-server",
+                    "bundle",
+                    "show",
+                    "-format",
+                    "spiffe",
+                ])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| Error::msg("timed out fetching SPIRE bundle"))?
+        .context("run kubectl")?;
+        testkit::ensure!(
+            output.status.success(),
+            "fetch SPIRE bundle: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let mut bundle: serde_json::Value =
-            serde_json::from_slice(&bytes).context("parse SPIRE bundle")?;
+            serde_json::from_slice(&output.stdout).context("parse SPIRE bundle")?;
         bundle["keys"]
             .as_array_mut()
             .ok_or_else(|| Error::msg("missing SPIRE keys"))?

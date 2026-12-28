@@ -155,7 +155,7 @@ fetch, then restores the release's CA configuration.
 The `k3s-spire` installer stages pinned SPIRE charts
 (`ci/values-spire-broker-stack.yaml`) and the `openshell.gateway.spiffe_broker`
 overlay (`ci/values-supervisor-spiffe.yaml`) over TLS, using Sandbox CR UID
-registrations and enforced Kubernetes authorization. Two suites run on it. The
+registrations and enforced Kubernetes authorization. Three suites run on it. The
 `drivers/kubernetes` `spire` package checks provider exchange under each
 sandbox's stable SPIFFE identity, acquisition after the fixture's 30-second
 workload X.509-SVIDs rotate, a new identity for a sandbox recreated under the
@@ -165,7 +165,9 @@ that the gateway Pod passes Restricted Pod Security admission. The destructive
 replacement agent without re-registering the sandbox, then kills the owning
 supervisor: the workload generation, Pod, process, and identity survive, the
 new owner acquires a fresh provider token, and the broker rejects the old
-bearer.
+bearer. `features/provider-token-exchange` verifies independent grants, route
+recovery and subject refresh over HTTPS. It reads the live SPIRE bundle to
+verify sandbox JWT-SVIDs.
 
 ```shell
 nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
@@ -174,6 +176,10 @@ nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
 
 nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
   --suite destructive/kubernetes-spire \
+  --environment ubuntu-k3s --installer k3s-spire
+
+nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
+  --suite features/provider-token-exchange \
   --environment ubuntu-k3s --installer k3s-spire
 ```
 

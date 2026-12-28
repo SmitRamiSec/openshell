@@ -14,20 +14,6 @@
         owner: tmachine
         mode: "0700"
 
-    - name: Read the SPIRE server's public signing authorities
-      ansible.builtin.command:
-        argv: [/usr/local/bin/k3s, kubectl, -n, spire, exec, statefulset/spire-server, -c, spire-server, --,
-               /opt/spire/bin/spire-server, bundle, show, -format, spiffe]
-      register: spire_bundle
-      changed_when: false
-
-    - name: Publish the bundle for JWT-SVID verification
-      ansible.builtin.copy:
-        content: "{{ spire_bundle.stdout }}"
-        dest: "{{ pki }}/bundle.json"
-        owner: tmachine
-        mode: "0600"
-
     - name: Give the test user the HTTPS refresh issuer CA and key
       ansible.builtin.copy:
         src: "{{ item.src }}"
@@ -48,6 +34,5 @@
       vars:
         test_env_name: token-exchange
         test_env_vars:
-          OPENSHELL_TEST_SPIRE_BUNDLE: "{{ pki }}/bundle.json"
           OPENSHELL_TEST_ADDITIONAL_CA_CERT: "{{ pki }}/ca.pem"
           OPENSHELL_TEST_ADDITIONAL_CA_KEY: "{{ pki }}/ca-key.pem"
