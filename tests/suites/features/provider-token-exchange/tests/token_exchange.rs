@@ -198,14 +198,19 @@ print(c.getresponse().status)
 #[testkit::test]
 async fn independent_grants_across_sandboxes(cx: &mut Context) -> testkit::Result {
     let cluster = Cluster::from_env().await?;
-    let bundle = Arc::new(Bundle::from_env()?);
+    let bundle = Arc::new(OnceLock::<Bundle>::new());
     let observations = Arc::new(GrantObservations::default());
     let token = HttpRecorder::serve({
         let observations = Arc::clone(&observations);
         let bundle = Arc::clone(&bundle);
-        move |request| match request.path() {
-            "/identity-token" => issue_identity(request, &observations, &bundle),
-            _ => exchange_token(request, &observations, &bundle),
+        move |request| {
+            let Some(bundle) = bundle.get() else {
+                return Response::new(503);
+            };
+            match request.path() {
+                "/identity-token" => issue_identity(request, &observations, bundle),
+                _ => exchange_token(request, &observations, bundle),
+            }
         }
     })
     .await?;
@@ -213,13 +218,19 @@ async fn independent_grants_across_sandboxes(cx: &mut Context) -> testkit::Resul
     let target = HttpRecorder::serve({
         let observations = Arc::clone(&observations);
         let bundle = Arc::clone(&bundle);
-        move |request| protected_target(request, &observations, &bundle)
+        move |request| {
+            protected_target(
+                request,
+                &observations,
+                bundle.get().expect("registered sandboxes"),
+            )
+        }
     })
     .await?;
     let target_port = target.port;
 
     let mut sandboxes = Vec::new();
-    for (index, instance) in ["a", "b"].into_iter().enumerate() {
+    for instance in ["a", "b"] {
         let provider = cx.name(&format!("grants-{instance}"));
         let profile = grants_profile(&provider, &endpoint, target_port, instance).to_yaml()?;
         let subject = format!("{USER_SUBJECT_TOKEN}-{instance}");
@@ -231,14 +242,17 @@ async fn independent_grants_across_sandboxes(cx: &mut Context) -> testkit::Resul
             .providers([provider.as_str()])
             .create_ready()
             .await?;
-        bundle.subjects[index]
-            .set(register(cx, &cluster, &sandbox).await?)
-            .unwrap();
         sandboxes.push(sandbox);
     }
     let [a, b] = &sandboxes[..] else {
         unreachable!("two sandboxes")
     };
+    let subjects = [
+        register(cx, &cluster, a).await?,
+        register(cx, &cluster, b).await?,
+    ];
+    let authorities = Bundle::from_env(subjects, endpoint)?;
+    bundle.get_or_init(|| authorities);
 
     let mut after_first = None;
     for round in ["first", "cached"] {
@@ -388,7 +402,7 @@ print('route-recovery-a-b-a-ok')
         .ok_or_else(|| Error::msg("the workload did not print the refusal's request ID"))?
         .to_string();
     // An authorized reader sees the cause of the refused grant.
-    let reported = wait_for_grant_failure(&sandbox, true).await?;
+    let reported = wait_for_grant_failure(&sandbox, Some(&request_id)).await?;
     let recovered = sandbox.run_python(&recovery_script, &[]).await?;
     testkit::ensure!(
         recovered.stdout.contains("route-recovery-a-b-a-ok"),
@@ -396,7 +410,7 @@ print('route-recovery-a-b-a-ok')
         recovered.stdout
     );
     // The matching grant's later success clears it.
-    wait_for_grant_failure(&sandbox, false).await?;
+    wait_for_grant_failure(&sandbox, None).await?;
     sandbox.delete().await?;
     sandbox.wait_absent(Duration::from_secs(60)).await?;
     // Only EOF on every connection proves the byte count includes all that
@@ -469,11 +483,12 @@ print('route-recovery-a-b-a-ok')
 
 struct Bundle {
     keys: JwkSet,
-    subjects: [OnceLock<String>; 2],
+    subjects: [String; 2],
+    endpoint: String,
 }
 
 impl Bundle {
-    fn from_env() -> Result<Self> {
+    fn from_env(subjects: [String; 2], endpoint: String) -> Result<Self> {
         let path = testkit::required_env(
             "OPENSHELL_TEST_SPIRE_BUNDLE",
             "the SPIRE server's public bundle",
@@ -490,14 +505,12 @@ impl Bundle {
         testkit::ensure!(!keys.keys.is_empty(), "no JWT authorities in SPIRE bundle");
         Ok(Self {
             keys,
-            subjects: Default::default(),
+            subjects,
+            endpoint,
         })
     }
 
     fn verify(&self, index: usize, token: &str, audience: &str) -> bool {
-        let Some(subject) = self.subjects[index].get() else {
-            return false;
-        };
         let Ok(header) = jsonwebtoken::decode_header(token) else {
             return false;
         };
@@ -510,7 +523,7 @@ impl Bundle {
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&[ISSUER]);
         validation.set_audience(&[audience]);
-        validation.sub = Some(subject.clone());
+        validation.sub = Some(self.subjects[index].clone());
         validation.set_required_spec_claims(&["exp", "iss", "sub", "aud"]);
         openshell_crypto::jwt::decode::<serde_json::Value>(token, &key, &validation).is_ok()
     }
@@ -557,14 +570,13 @@ fn exchange_token(
             break;
         }
         if field("subject_token") == format!("{USER_SUBJECT_TOKEN}-{instance}")
-            && bundle.subjects[index]
-                .get()
-                .is_some_and(|id| id == field("audience"))
+            && bundle.subjects[index] == field("audience")
             && field("scope").is_empty()
         {
             access_token = Some(format!("{INTERMEDIATE_TOKEN}-{instance}"));
         } else if field("subject_token") == format!("{INTERMEDIATE_TOKEN}-{instance}")
             && field("scope") == "service.read"
+            && bundle.verify(index, field("client_assertion"), &bundle.endpoint)
         {
             if field("audience") == format!("service-{instance}") {
                 observations.service_issued[index].fetch_add(1, Ordering::SeqCst);
@@ -829,11 +841,13 @@ fn seconds(seconds: i64) -> Option<prost_types::Duration> {
     Some(prost_types::Duration { seconds, nanos: 0 })
 }
 
-/// Poll the sandbox's status until its last token-grant failure is present
-/// or absent, and return it.
-async fn wait_for_grant_failure(sandbox: &Sandbox, present: bool) -> Result<serde_json::Value> {
-    let what = if present {
-        "to report a token-grant failure"
+/// Ignore earlier registration failures while the controlled failure propagates.
+async fn wait_for_grant_failure(
+    sandbox: &Sandbox,
+    expected_id: Option<&str>,
+) -> Result<serde_json::Value> {
+    let what = if expected_id.is_some() {
+        "to report the controlled token-grant failure"
     } else {
         "to clear its token-grant failure"
     };
@@ -843,10 +857,14 @@ async fn wait_for_grant_failure(sandbox: &Sandbox, present: bool) -> Result<serd
         Duration::from_secs(1),
         async || {
             let failure = sandbox.get_json().await?["last_token_grant_failure"].clone();
-            Ok(if failure.is_null() == present {
-                Poll::Pending(format!("last_token_grant_failure is {failure}"))
-            } else {
+            let matches = match expected_id {
+                Some(id) => failure["failure"]["request_id"].as_str() == Some(id),
+                None => failure.is_null(),
+            };
+            Ok(if matches {
                 Poll::Ready(failure)
+            } else {
+                Poll::Pending(format!("last_token_grant_failure is {failure}"))
             })
         },
     )

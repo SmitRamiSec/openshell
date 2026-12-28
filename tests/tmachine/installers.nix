@@ -86,6 +86,7 @@ let
       testEnv.OPENSHELL_TEST_APP_LISTENER_CA = "/etc/openshell-test/app-listener-ca.crt";
     };
   chartValues = file: "${../../deploy/helm/openshell/ci}/${file}";
+  issuer = import ./features/additional-ca/issuer.nix { inherit pkgs; };
   # A k3s installer for the app-listener suites
   # (tests/suites/drivers/kubernetes/app-listener*): the listener's TLS
   # Secret, its settings, and `topology`'s supervisors, then `values`, which
@@ -256,8 +257,13 @@ in
     ];
     values = [
       (chartValues "values-supervisor-spiffe.yaml")
-      "${ansible}/playbooks/files/k3s-values-token-exchange.yaml"
+      (pkgs.writeText "k3s-values-token-exchange.json" (builtins.toJSON { inherit (issuer) server; }))
     ];
+    inputs = {
+      issuer_cert = "${issuer.ca}/ca.pem";
+      issuer_key = "${issuer.ca}/ca-key.pem";
+      issuer_config_map = "${issuer.ca}/configmap.json";
+    };
     tls = true;
   })
   (k3sInstaller {

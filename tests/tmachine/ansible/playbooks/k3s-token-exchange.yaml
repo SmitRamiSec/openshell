@@ -28,28 +28,20 @@
         owner: tmachine
         mode: "0600"
 
-    - name: Generate a CA for the gateway's HTTPS refresh endpoint
-      ansible.builtin.shell:
-        chdir: "{{ pki }}"
-        creates: ca.pem
-        cmd: |
-          set -eu
-          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ca-key.pem
-          openssl req -x509 -new -key ca-key.pem -out ca.pem -days 3650 \
-            -subj '/CN=OpenShell test refresh CA' \
-            -addext 'basicConstraints=critical,CA:TRUE' \
-            -addext 'keyUsage=critical,keyCertSign,cRLSign'
-
-    - name: Give the test user the issuer key
-      ansible.builtin.file:
-        path: "{{ pki }}/ca-key.pem"
+    - name: Give the test user the HTTPS refresh issuer CA and key
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ pki }}/{{ item.name }}"
         owner: tmachine
         mode: "0600"
+      loop:
+        - { src: "{{ issuer_cert }}", name: ca.pem }
+        - { src: "{{ issuer_key }}", name: ca-key.pem }
 
     - name: Give the gateway the public refresh CA
       ansible.builtin.command:
-        argv: [/usr/local/bin/k3s, kubectl, -n, openshell, create, configmap, refresh-issuer,
-               "--from-file=ca.crt={{ pki }}/ca.pem"]
+        argv: [/usr/local/bin/k3s, kubectl, apply, --filename=-]
+        stdin: "{{ lookup('ansible.builtin.file', issuer_config_map) }}"
 
     - name: Publish issuer paths
       ansible.builtin.include_tasks: test-env.yaml

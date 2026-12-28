@@ -5,14 +5,7 @@
 # ai-openshell/desktop.
 { pkgs, tmachineLib, ... }:
 let
-  configMap = "openshell-test-additional-ca";
-  ca = pkgs.runCommand "openshell-test-additional-ca" {
-    inherit configMap;
-    nativeBuildInputs = [
-      pkgs.openssl
-      pkgs.jq
-    ];
-  } (builtins.readFile ./generate-ca.sh);
+  inherit (import ./issuer.nix { inherit pkgs; }) ca configMap server;
   caFile = {
     path = "etc/openshell-test/additional-ca/ca.pem";
     src = "${ca}/ca.pem";
@@ -56,27 +49,7 @@ in
     helmValues = {
       supervisor.network.additionalCaConfigMapName = configMap;
       # The gateway trusts only this CA for its own outbound TLS.
-      server = {
-        extraEnv = [
-          {
-            name = "SSL_CERT_FILE";
-            value = "/etc/openshell-test-additional-ca/ca.crt";
-          }
-        ];
-        extraVolumes = [
-          {
-            name = "openshell-test-additional-ca";
-            configMap.name = configMap;
-          }
-        ];
-        extraVolumeMounts = [
-          {
-            name = "openshell-test-additional-ca";
-            mountPath = "/etc/openshell-test-additional-ca";
-            readOnly = true;
-          }
-        ];
-      };
+      inherit server;
     };
   };
 }
