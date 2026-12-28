@@ -6,7 +6,9 @@ Browse [the modules](src/) or use `list` below for current tests and description
 ## Running it
 
 With a registered test gateway, matching binaries on `PATH` and the workload
-image ready, run directly on a Unix host:
+image ready, run directly on a Unix host. If `OPENSHELL_GATEWAY` and
+`OPENSHELL_GATEWAY_ENDPOINT` are unset, the suite uses the CLI's active
+gateway by default. Skip the `export` line to use it.
 
 ```shell
 export OPENSHELL_GATEWAY=my-gateway
@@ -15,7 +17,7 @@ openshell-conformance list
 openshell-conformance run --junit results.xml
 ```
 
-### Prepare an existing gateway
+### Prepare your test gateway
 
 Use a disposable gateway configured with the compute driver you want to test,
 including an external driver. Tests create and delete sandboxes. Ask the

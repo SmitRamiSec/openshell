@@ -120,8 +120,9 @@ awk '{print $2}' "${work}/prebuilt" | sort | diff -u "${work}/program" -
     status=0
     TMPDIR="$PWD/scratch" PATH="$PWD/empty" ./test-program nextest 2> missing || status=$?
     [[ $status == 2 ]]
-    grep -q 'https://nexte.st/docs/installation/' missing
-    grep -q 'openshell-conformance run' missing
+    # The error must explain both ways forward: install nextest or run directly.
+    grep -Fq 'https://nexte.st/docs/installation/' missing
+    grep -Fq 'openshell-conformance run' missing
 
     status=0
     TMPDIR="$PWD/scratch" PATH="$(dirname "${nextest}"):/usr/bin:/bin" \
