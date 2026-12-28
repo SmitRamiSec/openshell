@@ -112,6 +112,28 @@ nextest="$(command -v cargo-nextest)"
 grep -q '^conformance::bin/openshell-conformance ' "${work}/prebuilt"
 awk '{print $2}' "${work}/prebuilt" | sort | diff -u "${work}/program" -
 
+# Exercise the shortcut outside the checkout without contacting a gateway.
+(
+    cd "${work}"
+    mkdir empty scratch
+    PATH="$PWD/empty" ./test-program list > /dev/null
+    status=0
+    PATH="$PWD/empty" ./test-program nextest 2> missing || status=$?
+    [[ $status == 2 ]]
+    grep -q 'https://nexte.st/docs/installation/' missing
+    grep -q 'openshell-conformance run' missing
+
+    status=0
+    TMPDIR="$PWD/scratch" PATH="$(dirname "${nextest}"):/usr/bin:/bin" \
+        ./test-program nextest --test-threads 4 -E 'none()' --no-tests=fail || status=$?
+    [[ $status == 4 ]] # nextest's no-tests-selected exit code
+    status=0
+    TMPDIR="$PWD/scratch" PATH="$(dirname "${nextest}"):/usr/bin:/bin" \
+        ./test-program nextest -- --exact nonexistent || status=$?
+    [[ $status == 4 ]]
+    [[ -z "$(ls -A scratch)" ]]
+)
+
 if [[ -n "${unsupported}" ]]; then
     for manifest in "${manifests[@]}"; do
         OPENSHELL_TEST_UNSUPPORTED="${unsupported}" \

@@ -5,25 +5,113 @@ Browse [the modules](src/) or use `list` below for current tests and description
 
 ## Running it
 
-Make the [Python workload image](../../workload/README.md) available to the
-gateway before running locally. If you use a different image reference, set
-`OPENSHELL_TEST_PYTHON_IMAGE` on the test host.
-
-Use a [named gateway](../../testkit/README.md#running-against-a-gateway) and
-install `git`, `ssh` and `ssh-keygen` on the test host. Sandboxes must reach
-that host as `host.openshell.internal`, which rules out a remote Kubernetes
-cluster ([#5409](https://github.com/ai-openshell/openshell/issues/5409)).
-
-### The `openshell-conformance` program
-
-The standalone program runs the same tests as nextest without requiring Cargo
-on the test host. From the repository root:
+With a registered test gateway, matching binaries on `PATH` and the workload
+image ready, run directly on a Unix host:
 
 ```shell
+export OPENSHELL_GATEWAY=my-gateway
+openshell-conformance ready
+openshell-conformance list
+openshell-conformance run --junit results.xml
+```
+
+### Prepare an existing gateway
+
+Use a disposable gateway configured with the compute driver you want to test,
+including an external driver. Tests create and delete sandboxes. Ask the
+operator for the gateway's OpenShell release tag or commit. Use `openshell`
+and `openshell-conformance` built for your test host from that revision.
+If you need to build them, start with the [build prerequisites](../../../CONTRIBUTING.md)
+and run the following in Bash:
+
+```shell
+read -rp 'Gateway release tag or commit: ' revision
+git clone https://github.com/ai-openshell/openshell.git
+cd openshell
+git checkout --detach "$revision"
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked -p openshell-cli --bin openshell
 cargo build --locked --manifest-path tests/suites/conformance/Cargo.toml --bin openshell-conformance
-tests/suites/conformance/target/debug/openshell-conformance list
-tests/suites/conformance/target/debug/openshell-conformance ready
-tests/suites/conformance/target/debug/openshell-conformance run --junit conformance.xml
+export PATH="$CARGO_TARGET_DIR/debug:$PATH"
+```
+
+From that checkout, build the [Python workload image](../../workload/README.md)
+with a local container engine:
+
+```shell
+tasks/scripts/e2e-build-workload.sh
+```
+
+Ensure the driver can start the default sandbox image and `openshell/e2e-python:dev`.
+If the driver uses a separate image store, load the image there or push it to
+a registry the driver can pull from and export `OPENSHELL_TEST_PYTHON_IMAGE`
+with the full pushed reference on the test host.
+
+Install `git`, `ssh` and `ssh-keygen` on the test host. Configure sandbox DNS
+and routing so `host.openshell.internal` reaches temporary HTTP servers on
+that host. A remote Kubernetes cluster generally cannot do this
+([#5409](https://github.com/ai-openshell/openshell/issues/5409)).
+
+Check `openshell gateway list`. If the gateway is missing, register it with
+the endpoint supplied by the operator. For example, for local plaintext:
+
+```shell
+openshell gateway add http://127.0.0.1:8080 --name my-gateway
+```
+
+For local mTLS, put the operator-provided `ca.crt`, `tls.crt` and private
+`tls.key` in `${XDG_CONFIG_HOME:-$HOME/.config}/openshell/gateways/my-gateway/mtls/`
+and use `openshell gateway add https://localhost:8080 --local --name my-gateway`.
+Browser authentication is unsupported. Unset `OPENSHELL_GATEWAY_ENDPOINT`
+because it overrides the named endpoint. Set `OPENSHELL_WORKSPACE` if you
+need a workspace other than `default`.
+
+Run the quickstart above from any writable directory, substituting your
+gateway name. If `ready` fails, check the endpoint, credentials and CLI
+before running tests. Direct `run` exits 0 on success, 1 for test failures
+and 2 for usage or execution errors. Inspect `results.xml` for failed and
+skipped tests. Check image pulls and host connectivity before attributing
+a failure to the driver. Rerun by name substring:
+
+```shell
+openshell-conformance run cli_create_exec_list_delete
+```
+
+### Other ways to run
+
+For parallel runs, [install cargo-nextest](https://nexte.st/docs/installation/)
+on `PATH`. The shortcut forwards arguments to `cargo-nextest nextest run`,
+streams its output and returns its exit status. Use an absolute path for
+`OPENSHELL_BIN` if overriding the CLI: nextest runs tests in a temporary workspace.
+
+```shell
+openshell-conformance nextest --test-threads 4
+openshell-conformance nextest -E 'test(cli_create_exec_list_delete)'
+```
+
+For older programs with `nextest-metadata` but no shortcut, or for custom CI,
+keep the binary in place and generate metadata in a fresh directory:
+
+```shell
+metadata=$(mktemp -d)
+openshell-conformance nextest-metadata "$metadata"
+cargo-nextest nextest run --cargo-metadata "$metadata/cargo-metadata.json" \
+  --binaries-metadata "$metadata/binaries-metadata.json"
+```
+
+Remove the metadata directory when finished. From a source checkout, Cargo
+can build and run the same suite:
+
+```shell
+cargo nextest run --locked --manifest-path tests/suites/conformance/Cargo.toml
+```
+
+Without a subcommand the binary accepts libtest arguments. Copy an exact
+name from the terse listing:
+
+```shell
+openshell-conformance --list --format terse
+openshell-conformance cli::cli_create_exec_list_delete --exact --nocapture
 ```
 
 See [test programs](../../testkit/README.md#test-programs) for filters and exit
