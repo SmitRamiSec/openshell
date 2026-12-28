@@ -3,10 +3,11 @@
 
 # E2E workload images
 
-Testkit uses `ghcr.io/ai-openshell/openshell/e2e-<name>:latest` by default.
+Testkit passes `ghcr.io/ai-openshell/openshell/e2e-<name>` to the driver by
+default. Docker and Kubernetes resolve an omitted tag to `latest`.
 The [workload publisher](../../.github/workflows/publish-workloads.yml) updates
 `latest` from `main` after checking both Linux amd64 and arm64. For a
-specific build, replace `latest` with its full published commit SHA.
+specific build, append `:<full-commit-sha>` to the repository name.
 
 Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
 to a complete image reference to override the default. Offline tmachine

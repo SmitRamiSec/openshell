@@ -49,7 +49,8 @@ export PATH="$CARGO_TARGET_DIR/debug:$PATH"
 
 #### Select the workload image
 
-Conformance uses `ghcr.io/ai-openshell/openshell/e2e-python:latest` by default.
+Conformance uses `ghcr.io/ai-openshell/openshell/e2e-python` by default
+(`latest` on Docker and Kubernetes).
 To pin the image to a published commit, run this from that checkout:
 
 ```shell

@@ -29,7 +29,7 @@ pub fn python_image() -> String {
     workload_image("python")
 }
 
-/// Use the caller's image override or the latest published workload.
+/// Pass through the caller's image override or use the untagged workload repository.
 pub fn workload_image(name: &str) -> String {
     resolve(name, image_from_env)
 }
@@ -37,7 +37,7 @@ pub fn workload_image(name: &str) -> String {
 fn resolve(name: &str, lookup: impl FnOnce(&str) -> Option<String>) -> String {
     let key = name.replace('-', "_").to_ascii_uppercase();
     lookup(&format!("OPENSHELL_TEST_{key}_IMAGE"))
-        .unwrap_or_else(|| format!("ghcr.io/ai-openshell/openshell/e2e-{name}:latest"))
+        .unwrap_or_else(|| format!("ghcr.io/ai-openshell/openshell/e2e-{name}"))
 }
 
 fn image_from_env(var: &str) -> Option<String> {
@@ -54,14 +54,16 @@ fn workload_references() {
     ] {
         assert_eq!(
             resolve(name, |_| None),
-            format!("ghcr.io/ai-openshell/openshell/e2e-{name}:latest")
+            format!("ghcr.io/ai-openshell/openshell/e2e-{name}")
         );
-        assert_eq!(
-            resolve(name, |key| {
-                assert_eq!(key, variable);
-                Some("mirror:local".into())
-            }),
-            "mirror:local"
-        );
+        for image in ["mirror.example/workload", "mirror.example/workload:local"] {
+            assert_eq!(
+                resolve(name, |key| {
+                    assert_eq!(key, variable);
+                    Some(image.into())
+                }),
+                image
+            );
+        }
     }
 }
