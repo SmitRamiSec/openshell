@@ -12,7 +12,7 @@ let
   e2ePythonImage = "images/openshell-e2e-python-dev.tar";
   k3sInputs = {
     openshell_cli_binary = "binaries/${muslTarget}/openshell";
-    openshell_e2e_python_image = e2ePythonImage;
+    openshell_workload_default = e2ePythonImage;
     openshell_gateway_image = "images/openshell-gateway-tmachine.tar";
     openshell_helm_chart = "helm/openshell-0.0.0.tgz";
     openshell_sandbox_image = "images/openshell-sandbox-tmachine.tar";
