@@ -124,9 +124,10 @@ for entry in "${program_suites[@]}"; do
     awk '{print $2}' "${suite_work}/prebuilt" | sort | diff -u "${suite_work}/program" -
 done
 
-# Exercise the shortcut outside the checkout without contacting a gateway.
+# Exercise the conformance shortcut outside the checkout without contacting a
+# gateway.
 (
-    cd "${work}"
+    cd "${work}/conformance"
     mkdir empty scratch
     PATH="$PWD/empty" ./test-program list > /dev/null
     status=0
