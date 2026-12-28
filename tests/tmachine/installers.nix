@@ -8,11 +8,9 @@
   muslTarget,
 }:
 let
-  # Every installer loads the sandbox workload image tests run python3 in.
-  e2ePythonImage = "images/openshell-e2e-python-dev.tar";
+  python = import ./k3s-workload.nix "python";
   k3sInputs = {
     openshell_cli_binary = "binaries/${muslTarget}/openshell";
-    openshell_e2e_python_image = e2ePythonImage;
     openshell_gateway_image = "images/openshell-gateway-tmachine.tar";
     openshell_helm_chart = "helm/openshell-0.0.0.tgz";
     openshell_sandbox_image = "images/openshell-sandbox-tmachine.tar";
@@ -37,6 +35,7 @@ let
       tls ? false,
       agentSandbox ? null,
       testEnv ? { },
+      pythonWorkload ? true,
       inputs ? { },
       vars ? { },
     }:
@@ -48,6 +47,7 @@ let
       ];
       inputs =
         k3sInputs
+        // pkgs.lib.optionalAttrs pythonWorkload python.inputs
         // inputs
         // builtins.listToAttrs (
           pkgs.lib.imap0 (index: file: {
@@ -57,6 +57,7 @@ let
         );
       vars =
         vars
+        // pkgs.lib.optionalAttrs pythonWorkload python.vars
         // pkgs.lib.optionalAttrs tls { openshell_k3s_tls = "true"; }
         // pkgs.lib.optionalAttrs (agentSandbox != null) {
           openshell_k3s_agent_sandbox = agentSandbox;
@@ -133,7 +134,7 @@ let
       openshell_cli_binary = "binaries/${muslTarget}/openshell";
       openshell_sandbox_binary = "binaries/${muslTarget}/openshell-sandbox";
       openshell_gateway_binary = "binaries/${gnuTarget}/openshell-gateway";
-      openshell_e2e_python_image = e2ePythonImage;
+      openshell_e2e_python_image = python.inputs.openshell_workload_python;
       openshell_supervisor_image = "images/openshell-supervisor-tmachine.tar";
       openshell_sandbox_image = "images/openshell-sandbox-tmachine.tar";
     };
@@ -144,6 +145,11 @@ in
   (k3sInstaller {
     name = "k3s";
     values = [ sandboxNodeSelectorValues ];
+  })
+  (k3sInstaller {
+    name = "k3s-no-python";
+    values = [ sandboxNodeSelectorValues ];
+    pythonWorkload = false;
   })
   (k3sInstaller {
     name = "k3s-ha";

@@ -17,6 +17,7 @@
   become: true
   gather_facts: false
   vars:
+    workloads: "{{ query('ansible.builtin.varnames', '^openshell_workload_') | sort }}"
     k3s_tls: "{{ openshell_k3s_tls | default(false) | bool }}"
     k3s_agent_sandbox_manifest: >-
       {{ 'agent-sandbox-' ~ openshell_k3s_agent_sandbox ~ '.yaml'
@@ -51,9 +52,6 @@
           src: "{{ openshell_sandbox_image }}"
         - name: supervisor
           src: "{{ openshell_supervisor_image }}"
-        # The testkit's python_image() sandbox workload.
-        - name: e2e-python
-          src: "{{ openshell_e2e_python_image }}"
 
     - name: Import OpenShell images into K3s
       ansible.builtin.command:
@@ -69,7 +67,18 @@
         - gateway
         - sandbox
         - supervisor
-        - e2e-python
+
+    - name: Copy selected workload images
+      ansible.builtin.copy:
+        src: "{{ lookup('ansible.builtin.vars', item) }}"
+        dest: "/var/lib/openshell/artifacts/{{ item }}.tar"
+        mode: "0600"
+      loop: "{{ workloads }}"
+
+    - name: Import selected workload images into K3s
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, ctr, --namespace, k8s.io, images, import, "/var/lib/openshell/artifacts/{{ item }}.tar"]
+      loop: "{{ workloads }}"
 
     # Keep the chart's default image names while sharing archives with the
     # native Docker and Podman installers.

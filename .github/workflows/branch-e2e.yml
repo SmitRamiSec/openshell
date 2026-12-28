@@ -108,8 +108,6 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   # The conformance program, built once per architecture for the host lanes.
-  # It lives in its own workspace and is not released, so it is not part of
-  # build-binaries-linux.yml.
   build-conformance:
     name: openshell-conformance (${{ matrix.triple }})
     needs: [pr_metadata]
@@ -137,6 +135,7 @@ jobs:
       - name: Build openshell-conformance
         shell: nix develop -c bash -euo pipefail {0}
         env:
+          OPENSHELL_WORKLOAD_TAG: ${{ needs.pr_metadata.outputs.sha }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           TRIPLE: ${{ matrix.triple }}
         run: |
@@ -184,6 +183,7 @@ jobs:
           cache-key: e2e-bundles-v1-x86_64-unknown-linux-musl
       - name: Build the bundles
         env:
+          OPENSHELL_WORKLOAD_TAG: ${{ needs.pr_metadata.outputs.sha }}
           # One target directory for every family, so later families reuse
           # testkit-ready and the dependencies the first one built. It is the
           # root target directory, which setup-rust caches.

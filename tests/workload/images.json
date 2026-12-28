@@ -1,0 +1,12 @@
+[
+  {
+    "name": "python",
+    "context": "tests/workload",
+    "override": "OPENSHELL_TEST_PYTHON_IMAGE"
+  },
+  {
+    "name": "mcp-conformance",
+    "context": "tests/suites/features/mcp-conformance/image",
+    "override": "OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE"
+  }
+]

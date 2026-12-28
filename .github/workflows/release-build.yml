@@ -105,6 +105,15 @@ jobs:
             echo "source_sha=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
 
+  build-conformance:
+    needs: compute-versions
+    uses: ./.github/workflows/build-conformance.yml
+    with:
+      checkout-ref: ${{ needs.compute-versions.outputs.source_sha }}
+      release-tag: ${{ inputs.release-tag }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
   build-binaries-linux:
     needs: compute-versions
     permissions:

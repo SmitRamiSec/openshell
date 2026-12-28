@@ -223,6 +223,12 @@ in
     ) "none" false;
     assert local.install.vars.mode == "local" && local.images == [ ];
     assert cluster.install == null && cluster.images == split.k3s.images;
+    assert
+      features.mcp-conformance.k3s.install.inputs.openshell_workload_mcp_conformance
+      == "images/openshell-e2e-mcp-conformance-dev.tar";
+    assert
+      features.mcp-conformance.k3s.install.vars.openshell_k3s_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
+      == "openshell/e2e-mcp-conformance:dev";
     assert hooksAgree "inputs" "first";
     assert !(hooksAgree "inputs" "other");
     assert !(hooksAgree "vars" "other");

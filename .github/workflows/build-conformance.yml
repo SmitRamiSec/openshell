@@ -4,11 +4,12 @@
 name: Build Conformance Program
 
 # The static openshell-conformance program, built once per architecture and
-# uploaded as openshell-conformance-<triple>. It lives in its own workspace and
-# is not released, so build-binaries-linux.yml does not build it.
+# uploaded as openshell-conformance-<triple>. It lives in its own workspace.
 on:
   workflow_call:
     inputs:
+      release-tag:
+        type: string
       checkout-ref:
         required: true
         type: string
@@ -43,6 +44,7 @@ jobs:
       - name: Build openshell-conformance
         shell: nix develop -c bash -euo pipefail {0}
         env:
+          OPENSHELL_WORKLOAD_TAG: ${{ inputs.release-tag || inputs.checkout-ref }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           TRIPLE: ${{ matrix.triple }}
         run: |

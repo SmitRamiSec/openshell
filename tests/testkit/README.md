@@ -96,9 +96,9 @@ fails. A killed test process skips cleanup, so names are unique to the run.
 - `testkit::base_image()` for the image to create sandboxes from or build on:
   `OPENSHELL_TEST_BASE_IMAGE`, or OpenShell's default sandbox image.
 - `testkit::python_image()` for sandboxes that run `python3`, curl, git, or
-  openssl: `OPENSHELL_TEST_PYTHON_IMAGE`, or `openshell/e2e-python:dev`
-  (`tests/workload/Dockerfile`). The tmachine installers load it into
-  every environment; `tasks/scripts/e2e-build-workload.sh` builds it locally. An
+  openssl: `OPENSHELL_TEST_PYTHON_IMAGE`, or the matching
+  [workload image](../workload/README.md). Use `testkit::workload_image(name)`
+  for other suite images. An
   override image must run `python3` from one of `testkit::PYTHON_BINARIES`.
 - `cx.cli([...])` to run the installed CLI against the same gateway, with
   the same `success()`, `failure()` and `expect_stdout()` as exec output,

@@ -26,7 +26,13 @@ permissions:
   packages: write
 
 jobs:
+  workloads:
+    uses: ./.github/workflows/publish-workloads.yml
+    with:
+      source-sha: ${{ inputs.source-sha }}
+
   publish:
+    needs: workloads
     name: Publish test inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 30
