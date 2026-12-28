@@ -56,10 +56,6 @@ impl ExtraVars {
         }
         Ok(resolved)
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.inputs.is_empty() && self.vars.is_empty()
-    }
 }
 
 /// Where an input file is: an absolute path (a store path) as is, a relative

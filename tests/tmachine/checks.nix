@@ -161,6 +161,20 @@ in
               inherit rootless;
             }
           ).layers;
+      workloadEnv =
+        base: args:
+        library.mkEnvironment (
+          {
+            name = "workloads";
+            inherit base;
+          }
+          // args
+        );
+      mcp = workloadEnv bases.ubuntu-k3s { features = [ features.mcp-conformance ]; };
+      both = workloadEnv bases.fedora-podman-rootless {
+        workloads = [ "python" ];
+        features = [ features.mcp-conformance ];
+      };
       k3sConsumer = library.mkEnvironment {
         name = "k3s-consumer";
         base = bases.ubuntu-k3s;
@@ -223,12 +237,18 @@ in
     ) "none" false;
     assert local.install.vars.mode == "local" && local.images == [ ];
     assert cluster.install == null && cluster.images == split.k3s.images;
+    assert consumer.install.inputs.openshell_workload_python == "images/openshell-e2e-python-dev.tar";
+    assert !(mcp.install.inputs ? openshell_workload_python);
     assert
-      features.mcp-conformance.k3s.install.inputs.openshell_workload_mcp_conformance
+      mcp.install.inputs.openshell_workload_mcp_conformance
       == "images/openshell-e2e-mcp-conformance-dev.tar";
+    assert both.install.inputs ? openshell_workload_python;
+    assert both.install.inputs ? openshell_workload_mcp_conformance;
     assert
-      features.mcp-conformance.k3s.install.vars.openshell_k3s_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
+      both.install.vars.openshell_test_env_OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE
       == "openshell/e2e-mcp-conformance:dev";
+    assert !((workloadEnv bases.ubuntu-k3s { workloads = [ ]; }) ? install);
+    assert !(builtins.tryEval (workloadEnv bases.ubuntu-k3s { workloads = [ "unknown" ]; })).success;
     assert hooksAgree "inputs" "first";
     assert !(hooksAgree "inputs" "other");
     assert !(hooksAgree "vars" "other");
@@ -372,6 +392,7 @@ in
         podman = {
           base = "fedora-podman-rootless";
           features = [ "otlp" ];
+          workloads = [ "mcp-conformance" ];
         };
       };
       envs = consumer.legacyPackages.${system}.tmachine-envs;

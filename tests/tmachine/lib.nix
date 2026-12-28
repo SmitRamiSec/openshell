@@ -31,6 +31,8 @@ rec {
   #   A feature that can't run on the base fails here, naming both.
   # - install: an optional hook ({ playbooks; inputs; vars; }) run when
   #   OpenShell is installed, merged with the features' hooks.
+  # - workloads: names from tests/workload/images.json, in addition to
+  #   feature requirements. Container environments default to Python.
   #
   # `disk` links the distro disk, kernel, initrd and optional image inputs
   # alongside the ordered files to extract on first boot.
@@ -39,6 +41,7 @@ rec {
       name,
       base,
       features ? [ ],
+      workloads ? null,
       install ? null,
     }:
     let
@@ -49,6 +52,27 @@ rec {
         rootless = base.rootless or false;
       };
       applied = map (feature: applyFeature feature target) (lib.flatten features);
+      required = lib.concatMap (a: a.workloads) applied;
+      selected =
+        if workloads != null then
+          workloads ++ required
+        else if required != [ ] then
+          required
+        else
+          lib.optional (target.runtime != null) "python";
+      manifest = builtins.fromJSON (builtins.readFile ../workload/images.json);
+      workloadHook =
+        workload:
+        let
+          entry = lib.findFirst (
+            item: item.name == workload
+          ) (throw "environment ${name}: unknown workload ${workload}") manifest;
+          key = builtins.replaceStrings [ "-" ] [ "_" ] workload;
+        in
+        {
+          inputs."openshell_workload_${key}" = "images/openshell-e2e-${workload}-dev.tar";
+          vars."openshell_test_env_${entry.override}" = "openshell/e2e-${workload}:dev";
+        };
       checkFields =
         kind: fields: item:
         let
@@ -117,9 +141,9 @@ rec {
         "inputs"
         "vars"
       ];
-      hooks = map checkHook (
-        lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install or null) applied)
-      );
+      hooks =
+        map checkHook (lib.filter (hook: hook != null) ([ install ] ++ map (a: a.install or null) applied))
+        ++ map workloadHook (lib.unique selected);
       mergeHookValues =
         field:
         lib.zipAttrsWith (

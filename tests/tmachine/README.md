@@ -156,7 +156,7 @@ The module wraps `lib.<system>.tmachine`, which you can also use directly:
 | `bases` | Core's base environments (`ubuntu`, `fedora`, `ubuntu-docker-rootful`, `ubuntu-k3s`, `fedora-podman-rootful`, `fedora-podman-rootless`) |
 | `features` | Core's features, by name |
 | `tmachineLib` | The helpers features use for their files and images (see "Adding a feature") |
-| `mkEnvironment { name, base, features ? [], install ? null }` | An environment: a base plus features, and an optional install hook |
+| `mkEnvironment { name, base, features ? [], workloads ? null, install ? null }` | An environment: a base, features, workload images and an optional install hook |
 | `mkTmachine { environments, installers, testsuites, envsAttr ? "tmachine-envs" }` | The config and the wrappers: `tmachine`, `testRunner` (without toolchains), `mkTestRunner`, and `environments`, the disks by name |
 | `installers`, `testsuites` | Core's installers (such as `binaries`, `none`, the k3s ones) and testsuites (`shell`, `boot`), by name |
 | `ansible` | Core's Ansible tree, for playbooks: `"${ansible}/playbooks/<playbook>.yaml"` |
@@ -172,6 +172,14 @@ Expose its environments as `legacyPackages.<system>.tmachine-envs` (or the `envs
 The wrapper keeps a temporary Nix GC root for the selected environment through installation and the session. If you supply `--environment-dir`, keep its files available yourself.
 
 Environment and feature install hooks may share an input or variable name only when they declare the same value.
+
+Declare sandbox images by [workload name](../workload/README.md), for example
+`workloads = [ "python" "mcp-conformance" ];`. Nix combines the environment's
+list with the workloads required by its features. If neither declares any,
+container environments default to Python. Set `workloads = [ ];` on the
+environment to omit that default. The installer loads the selected host-built
+archives into Docker, the gateway user's Podman store, or K3s containerd
+and sets the corresponding test image overrides.
 
 ## Add a base
 
@@ -215,6 +223,7 @@ Implementation fields go beside `name` for universal features or inside the sele
 |---|---|
 | `files`, `dirs`, `symlinks`, `units`, `nativeBuildInputs`, `extraBuild` | A file layer on any runtime. Each file needs exactly one of `src` or `content` (use `content = "";` for an empty file). `extraBuild` generates files at build time. |
 | `images` | `[ { path; src; zstd ? false; } ]` on the environment's inputs disk. Use relative destinations without empty, `.` or `..` components. |
+| `workloads` | Names of host-built sandbox images required by the feature, loaded when installing OpenShell. |
 | `container` | `{ name; image; ready; ports; env; volumes; args; }`: a Podman Quadlet container (rootful or rootless) or a Docker unit running `docker run`. `image` comes from `tmachineLib.image` and goes on the inputs disk; `ready` is a host command that succeeds once it's usable, which `tmachine-ready.target` waits for |
 | `driverSettings` | Requires a feature name matching `^[a-z0-9][a-z0-9-]*$`. Gateway settings for the environment's compute driver, written under `[openshell.drivers.<docker\|podman>]` |
 | `namespace`, `manifests` | k3s only. `manifests` go in k3s's auto-apply directory, after a Namespace object for `namespace` if given; fill in values such as the image with `pkgs.replaceVars` (see Keycloak) |

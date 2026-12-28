@@ -28,28 +28,18 @@ pub async fn install(
         .flat_map(|hook| &hook.playbooks)
         .cloned()
         .collect();
-    let extra_vars = install_vars(environment, installer)
-        .with_context(|| format!("installer {}", installer.name))?;
-
-    if playbooks.is_empty() && extra_vars.is_empty() {
+    // Boot-only sessions have no playbooks to consume environment inputs.
+    if playbooks.is_empty() {
         return Ok(env_disk.rootfs());
     }
+    let extra_vars = ExtraVars::resolve(
+        hooks.clone().flat_map(|hook| &hook.inputs),
+        hooks.flat_map(|hook| &hook.vars),
+    )
+    .with_context(|| format!("installer {}", installer.name))?;
 
     let hash = install_hash(env_disk, &playbooks, &extra_vars)?;
     cached_install_disk(env_disk, &hash, &playbooks, &extra_vars).await
-}
-
-fn install_vars(environment: &Environment, installer: &Installer) -> Result<ExtraVars> {
-    let hooks = environment.install.iter().chain([&installer.hook]);
-    let inputs = hooks.clone().flat_map(|hook| &hook.inputs);
-    // Select before resolving paths: an offline host may have only the selected archives.
-    let selected = inputs.clone().any(|(key, _)| {
-        key.starts_with("openshell_workload_") && key != "openshell_workload_default"
-    });
-    ExtraVars::resolve(
-        inputs.filter(|(key, _)| !selected || *key != "openshell_workload_default"),
-        hooks.flat_map(|hook| &hook.vars),
-    )
 }
 
 fn install_hash(
@@ -67,36 +57,4 @@ fn install_hash(
     hash_files(&mut hasher, playbooks).context("failed to hash install playbooks")?;
     hash_extra_vars(&mut hasher, extra_vars)?;
     Ok(hasher.finalize().to_hex().to_string())
-}
-
-#[test]
-fn offline_workload_inputs() {
-    let dir = tempfile::tempdir().unwrap();
-    let python = dir.path().join("python.tar");
-    let mcp = dir.path().join("mcp.tar");
-    std::fs::write(&mcp, []).unwrap();
-    let installer: Installer = serde_json::from_value(serde_json::json!({
-        "name": "k3s", "playbooks": [],
-        "inputs": {"openshell_workload_default": python}
-    }))
-    .unwrap();
-    let mut env: Environment = serde_json::from_value(serde_json::json!({
-        "name": "offline", "install": {"playbooks": [], "inputs": {}}
-    }))
-    .unwrap();
-    assert!(install_vars(&env, &installer).is_err());
-    env.install
-        .as_mut()
-        .unwrap()
-        .inputs
-        .insert("openshell_workload_mcp_conformance".into(), mcp);
-    assert_eq!(install_vars(&env, &installer).unwrap().inputs.len(), 1);
-    env.install
-        .as_mut()
-        .unwrap()
-        .inputs
-        .insert("openshell_workload_python".into(), python.clone());
-    assert!(install_vars(&env, &installer).is_err());
-    std::fs::write(python, []).unwrap();
-    assert_eq!(install_vars(&env, &installer).unwrap().inputs.len(), 2);
 }

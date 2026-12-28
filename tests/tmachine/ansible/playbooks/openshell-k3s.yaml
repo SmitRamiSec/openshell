@@ -11,7 +11,6 @@
 #   client with the chart's client certificate.
 # - openshell_k3s_agent_sandbox: the staged Agent Sandbox release to install
 #   instead of the baseline, such as "v1alpha1".
-# - openshell_k3s_test_env_<NAME>: published to tests as <NAME>.
 - name: Install OpenShell on K3s
   hosts: all
   become: true
@@ -26,7 +25,6 @@
       {{ 'agent-sandbox-' ~ openshell_k3s_agent_sandbox ~ '.yaml'
          if openshell_k3s_agent_sandbox is defined else 'agent-sandbox.yaml' }}
     k3s_values: "{{ query('ansible.builtin.varnames', '^openshell_k3s_values_[0-9]+$') | sort }}"
-    k3s_test_env_inputs: "{{ query('ansible.builtin.varnames', '^openshell_k3s_test_env_') | sort }}"
   tasks:
     - name: Wait for SSH
       ansible.builtin.wait_for_connection:
@@ -284,24 +282,6 @@
         owner: tmachine
         group: tmachine
         mode: "0644"
-
-    - name: Use the default Python workload
-      ansible.builtin.include_tasks: test-env.yaml
-      vars:
-        test_env_name: python
-        test_env_vars:
-          OPENSHELL_TEST_PYTHON_IMAGE: openshell/e2e-python:dev
-      when: openshell_workload_default is defined
-
-    - name: Publish the installer's test variables
-      ansible.builtin.include_tasks: test-env.yaml
-      vars:
-        test_env_name: installer
-        test_env_vars: >-
-          {{ dict(k3s_test_env_inputs
-                  | map('regex_replace', '^openshell_k3s_test_env_', '')
-                  | zip(query('ansible.builtin.vars', *k3s_test_env_inputs))) }}
-      when: k3s_test_env_inputs | length > 0
 
     - name: Give the test user the cluster's kubeconfig
       ansible.builtin.copy:
