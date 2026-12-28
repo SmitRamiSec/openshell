@@ -5723,6 +5723,80 @@ network_policies:
     }
 
     #[test]
+    fn skipped_websocket_endpoint_keeps_only_authored_graphql_denies() {
+        let engine = |websocket_rules: &str| {
+            let data = format!(
+                r"
+network_policies:
+  api:
+    name: api
+    endpoints:
+      - host: api.example.com
+        port: 443
+        path: /**
+        protocol: graphql
+        enforcement: enforce
+        persisted_queries: allow_registered
+        graphql_persisted_queries:
+          known: {{operation_type: query, fields: [viewer]}}
+        rules:
+          - allow: {{operation_type: '*'}}
+      - host: api.example.com
+        port: 443
+        path: /graphql
+        protocol: websocket
+        enforcement: enforce
+{websocket_rules}
+    binaries: [{{path: /usr/bin/curl}}]
+"
+            );
+            OpaEngine::from_strings(TEST_POLICY, &data).unwrap()
+        };
+        let query = serde_json::json!([{"operation_type": "query", "fields": ["viewer"]}]);
+        let mutation = serde_json::json!([{"operation_type": "mutation", "fields": ["mark"]}]);
+        let persisted = serde_json::json!([{
+            "operation_type": "", "fields": [], "persisted_query": true,
+            "persisted_query_hash": "known"
+        }]);
+        let http = |operations: &serde_json::Value| {
+            l7_graphql_input("api.example.com", operations.clone())
+        };
+        let message = |operations: &serde_json::Value| {
+            l7_websocket_graphql_input("api.example.com", operations.clone())
+        };
+
+        let text_only = engine(
+            "        rules:
+          - allow: {method: GET, path: /graphql}
+          - allow: {method: WEBSOCKET_TEXT, path: /graphql}",
+        );
+        for operations in [&query, &mutation, &persisted] {
+            assert!(eval_l7(&text_only, &http(operations)), "{operations}");
+            assert!(!eval_l7(&text_only, &message(operations)), "{operations}");
+        }
+        assert!(!eval_l7(
+            &text_only,
+            &l7_graphql_error_input("api.example.com", "malformed")
+        ));
+
+        let operation_deny = engine(
+            "        rules:
+          - allow: {method: GET, path: /graphql}
+          - allow: {operation_type: query}
+        deny_rules:
+          - {operation_type: mutation}",
+        );
+        assert!(eval_l7(&operation_deny, &http(&query)));
+        assert!(eval_l7(&operation_deny, &message(&query)));
+        assert!(!eval_l7(&operation_deny, &http(&mutation)));
+        assert!(!eval_l7(&operation_deny, &message(&mutation)));
+        assert!(
+            !eval_l7(&operation_deny, &http(&persisted)),
+            "the endpoint cannot tell whether its deny matches"
+        );
+    }
+
+    #[test]
     fn l7_endpoint_path_scopes_rest_and_graphql_on_same_host() {
         let data = r#"
 network_policies:

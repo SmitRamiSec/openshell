@@ -13746,6 +13746,116 @@ network_policies:
         }
     }
 
+    /// A `GraphQL` endpoint for the whole host beside a narrower WebSocket
+    /// endpoint on `/graphql`, whose rules the test appends.
+    const GRAPHQL_FALLBACK_POLICY: &str = r"
+network_policies:
+  api:
+    name: api
+    binaries: [{path: /usr/bin/python3}]
+    endpoints:
+      - host: api.example.test
+        port: 8000
+        path: /**
+        protocol: graphql
+        enforcement: enforce
+        rules: [{allow: {operation_type: '*'}}]
+      - host: api.example.test
+        port: 8000
+        path: /graphql
+        protocol: websocket
+        enforcement: enforce
+";
+
+    #[tokio::test]
+    async fn graphql_http_fallback_ignores_missing_websocket_allows() {
+        for (deny, forwarded) in [
+            ("", true),
+            (
+                "        deny_rules: [{method: POST, path: /graphql}]\n",
+                false,
+            ),
+        ] {
+            let data = format!(
+                "{GRAPHQL_FALLBACK_POLICY}        rules: [{{allow: {{method: GET, path: /graphql}}}}]\n{deny}"
+            );
+            let (configs, engine, ctx) =
+                two_endpoint_route_configs(&data, "api.example.test", "api");
+            let body = r#"{"query":"query { viewer }"}"#;
+            let request = format!(
+                "POST /graphql HTTP/1.1\r\nHost: api.example.test:8000\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let scenario =
+                run_upgrade_scenario(request.as_bytes(), b"", move |mut client, mut upstream| {
+                    tokio::spawn(async move {
+                        relay_with_route_selection(
+                            &configs,
+                            engine,
+                            &mut client,
+                            &mut upstream,
+                            &ctx,
+                        )
+                        .await
+                    })
+                })
+                .await;
+            assert_eq!(
+                contains_bytes(&scenario.upstream_seen, body.as_bytes()),
+                forwarded,
+                "{}{}",
+                scenario.response,
+                scenario.body
+            );
+            assert_eq!(
+                scenario.response.starts_with("HTTP/1.1 403"),
+                !forwarded,
+                "{}",
+                scenario.response
+            );
+            if !forwarded {
+                assert!(scenario.upstream_seen.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn graphql_websocket_messages_need_their_own_allow_beside_graphql_http() {
+        for (operation, forwarded) in [("query", true), ("mutation", false)] {
+            let data = format!(
+                "{GRAPHQL_FALLBACK_POLICY}        rules: [{{allow: {{method: GET, path: /graphql}}}}, {{allow: {{operation_type: query}}}}]\n"
+            );
+            let (configs, engine, ctx) =
+                two_endpoint_route_configs(&data, "api.example.test", "api");
+            let message = format!(
+                r#"{{"id":"1","type":"subscribe","payload":{{"query":"{operation} {{ viewer }}"}}}}"#
+            );
+            let scenario = run_upgrade_scenario(
+                b"GET /graphql HTTP/1.1\r\nHost: api.example.test:8000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+                message.as_bytes(),
+                move |mut client, mut upstream| tokio::spawn(async move {
+                    relay_with_route_selection(&configs, engine, &mut client, &mut upstream, &ctx).await
+                }),
+            ).await;
+            assert!(
+                scenario.response.starts_with("HTTP/1.1 101"),
+                "{}",
+                scenario.response
+            );
+            let bytes = scenario.upstream_seen;
+            let start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let mut frames = &bytes[start..];
+            if forwarded {
+                assert_eq!(read_text_frame(&mut frames).await.unwrap(), (true, message));
+            } else {
+                assert!(
+                    frames.is_empty() || frames[0] & 0xf == 8,
+                    "only a close frame is allowed"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn overlapping_websocket_uses_message_rules_after_upgrade() {
         for allow_text in [false, true] {

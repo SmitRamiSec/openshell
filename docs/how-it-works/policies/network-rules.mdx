@@ -616,7 +616,7 @@ are application-specific, so review them against the service's schema before
 you rely on them. For deny rules, persisted queries, and GraphQL over WebSocket,
 refer to [GraphQL Rules](/how-it-works/policies/schema#graphql-rules).
 
-GraphQL endpoints refuse requests that carry an `Upgrade` header with `403 Forbidden` in both `enforce` and `audit` mode. Serve GraphQL over WebSocket from a separate `protocol: websocket` endpoint on another path or port, with GraphQL operation rules. One path on a host and port can use only one of the two protocols.
+GraphQL endpoints refuse requests that carry an `Upgrade` header with `403 Forbidden` in both `enforce` and `audit` mode. Serve GraphQL over WebSocket from a separate `protocol: websocket` endpoint on another path or port, with GraphQL operation rules. Two endpoints with the same host, port, and path cannot use different protocols. A broader GraphQL path can serve ordinary HTTP requests on a narrower WebSocket path: those requests need only the GraphQL endpoint's allow rules, but deny rules on either endpoint still apply.
 
 With a GitHub provider attached, verify a REST read with `gh api zen` and a
 query with `gh api graphql -f query='{ viewer { login } }'`, then confirm that a

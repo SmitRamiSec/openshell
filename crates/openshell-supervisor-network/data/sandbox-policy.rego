@@ -436,11 +436,22 @@ request_denied_for_endpoint(request, endpoint) if {
 # The same authority applies when a WebSocket endpoint opts into GraphQL
 # operation policy. Once the relay classifies a client text message as a
 # GraphQL-over-WebSocket operation, generic WEBSOCKET_TEXT rules must not bypass
-# operation_type / operation_name / fields policy.
+# operation_type / operation_name / fields policy. Ordinary HTTP skips the
+# endpoint, so its missing allows cannot deny an HTTP GraphQL request.
 request_denied_for_endpoint(request, endpoint) if {
 	endpoint.protocol == "websocket"
+	_request_is_websocket
 	is_object(request.graphql)
 	not graphql_request_allowed(request, endpoint)
+}
+
+# Authored operation denies still apply to ordinary HTTP. An endpoint that
+# cannot resolve a persisted query cannot rule out a match, so it denies.
+request_denied_for_endpoint(request, endpoint) if {
+	endpoint.protocol == "websocket"
+	some rule in endpoint.deny_rules
+	object.get(rule, "operation_type", "") != ""
+	graphql_request_has_unregistered_persisted_query(request, endpoint)
 }
 
 # Deny query matching: fail-closed semantics.

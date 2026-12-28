@@ -19080,6 +19080,58 @@ network_policies:
 
     #[tokio::test]
     #[cfg(target_os = "linux")]
+    async fn forward_graphql_fallback_ignores_missing_websocket_allows() {
+        let ip = non_loopback_test_ipv4().expect("forward test needs a non-loopback address");
+        for (deny, forwarded) in [
+            ("", true),
+            ("deny_rules: [{method: POST, path: /graphql}], ", false),
+        ] {
+            let listener = TcpListener::bind((ip, 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let destination = format!("host: '{ip}', port: {port}, allowed_ips: ['{ip}/32']");
+            let endpoints = format!(
+                "      - {{ {destination}, path: /**, protocol: graphql, enforcement: enforce, rules: [{{allow: {{operation_type: query}}}}] }}\n      - {{ {destination}, path: /graphql, protocol: websocket, enforcement: enforce, {deny}rules: [{{allow: {{method: GET, path: /graphql}}}}] }}\n"
+            );
+            let body = r#"{"query":"query { viewer }"}"#;
+            let request = format!(
+                "POST http://{ip}:{port}/graphql HTTP/1.1\r\nHost: {ip}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let origin = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let received = read_http_headers(&mut stream).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                received
+            });
+            let (response, _) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                Box::pin(drive_forward_request_through_handler(
+                    &endpoints, request, None,
+                )),
+            )
+            .await
+            .expect("forward request must complete");
+            let response = String::from_utf8(response).unwrap();
+            let status = if forwarded { "204" } else { "403" };
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{response}"
+            );
+            // The handler has returned, so a forwarded request is already on
+            // the socket.
+            let received =
+                tokio::time::timeout(std::time::Duration::from_millis(500), origin).await;
+            assert_eq!(received.is_ok(), forwarded, "{response}");
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn l4_forward_plaintext_preserves_endpoint_mismatch() {
         let (response, received) = l4_forward_static_credential(
             &["provider_credentialed: true, allow_uninspected_credentials: true"],
