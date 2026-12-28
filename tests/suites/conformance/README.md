@@ -5,10 +5,10 @@ Browse [the modules](src/) or use `list` below for current tests and description
 
 ## Running it
 
-With a registered test gateway, matching binaries on `PATH` and the workload
-image ready, run directly on a Unix host. If `OPENSHELL_GATEWAY` and
-`OPENSHELL_GATEWAY_ENDPOINT` are unset, the suite uses the CLI's active
-gateway by default. Skip the `export` line to use it.
+Start with a registered test gateway that uses your compute driver. Tests
+create and delete sandboxes. With the [prerequisites](#prerequisites) in
+place, run from a writable directory on the test host. The CLI's active
+gateway is the [default](#select-a-gateway). Use `export` to select another.
 
 ```shell
 export OPENSHELL_GATEWAY=my-gateway
@@ -17,14 +17,24 @@ openshell-conformance list
 openshell-conformance run --junit results.xml
 ```
 
-### Prepare your test gateway
+### Prerequisites
 
-Use a disposable gateway configured with the compute driver you want to test,
-including an external driver. Tests create and delete sandboxes. Ask the
-operator for the gateway's OpenShell release tag or commit. Use `openshell`
-and `openshell-conformance` built for your test host from that revision.
-If you need to build them, start with the [build prerequisites](../../../CONTRIBUTING.md)
-and run the following in Bash:
+- Use a test gateway with plaintext or mTLS authentication. See
+  [gateway registration](https://docs.nvidia.com/openshell/latest/how-it-works/gateways/overview#register-an-existing-gateway)
+  and [authentication](https://docs.nvidia.com/openshell/latest/how-it-works/gateways/authentication).
+- On the Unix test host, put `openshell` and `openshell-conformance` from the
+  gateway's OpenShell release tag or commit on `PATH`. Install `git`, `ssh`
+  and `ssh-keygen`.
+- Sandboxes must reach temporary HTTP servers on the test host at
+  `host.openshell.internal`. A remote Kubernetes cluster generally cannot do
+  this ([#5409](https://github.com/ai-openshell/openshell/issues/5409)).
+- The driver must be able to start the default sandbox image and the
+  [Python workload image](../../workload/README.md).
+
+#### Build from source
+
+If you need to build the binaries, follow the [build prerequisites](../../../CONTRIBUTING.md)
+and run these commands in Bash:
 
 ```shell
 read -rp 'Gateway release tag or commit: ' revision
@@ -37,45 +47,28 @@ cargo build --locked --manifest-path tests/suites/conformance/Cargo.toml --bin o
 export PATH="$CARGO_TARGET_DIR/debug:$PATH"
 ```
 
-From that checkout, build the [Python workload image](../../workload/README.md)
-with a local container engine:
+#### Build the workload image
+
+From a matching OpenShell checkout, use a local container engine:
 
 ```shell
 tasks/scripts/e2e-build-workload.sh
 ```
 
-Ensure the driver can start the default sandbox image and `openshell/e2e-python:dev`.
-If the driver uses a separate image store, load the image there or push it to
-a registry the driver can pull from and export `OPENSHELL_TEST_PYTHON_IMAGE`
-with the full pushed reference on the test host.
+If the driver uses a separate image store, load `openshell/e2e-python:dev`
+there or push it to a registry the driver can pull from. For a registry,
+export `OPENSHELL_TEST_PYTHON_IMAGE` with the full image reference on the test host.
 
-Install `git`, `ssh` and `ssh-keygen` on the test host. Configure sandbox DNS
-and routing so `host.openshell.internal` reaches temporary HTTP servers on
-that host. A remote Kubernetes cluster generally cannot do this
-([#5409](https://github.com/ai-openshell/openshell/issues/5409)).
+### Select a gateway
 
-Check `openshell gateway list`. If the gateway is missing, register it with
-the endpoint supplied by the operator. For example, for local plaintext:
+Use `openshell gateway list` to find the name to substitute for `my-gateway`.
+`OPENSHELL_GATEWAY_ENDPOINT` takes precedence over `OPENSHELL_GATEWAY`, so
+unset it when selecting by name. If both are unset, the CLI's active gateway
+is the default. Set `OPENSHELL_WORKSPACE` to test a workspace other than `default`.
 
-```shell
-openshell gateway add http://127.0.0.1:8080 --name my-gateway
-```
+### Understand the results
 
-For local mTLS, stage the operator's bundle in a private directory such as
-`$HOME/my-gateway-tls` with files `ca.crt`, `client/tls.crt` and
-`client/tls.key`. Select that bundle explicitly during registration:
-
-```shell
-OPENSHELL_LOCAL_TLS_DIR="$HOME/my-gateway-tls" \
-  openshell gateway add https://localhost:8080 --local --name my-gateway
-```
-
-Browser authentication is unsupported. Unset `OPENSHELL_GATEWAY_ENDPOINT`
-because it overrides the named endpoint. Set `OPENSHELL_WORKSPACE` if you
-need a workspace other than `default`.
-
-Run the quickstart above from any writable directory, substituting your
-gateway name. If `ready` fails, check the endpoint, credentials and CLI
+If `ready` fails, check the endpoint, credentials and CLI
 before running tests. Direct `run` exits 0 on success, 1 for test failures
 and 2 for usage or execution errors. Inspect `results.xml` for failed and
 skipped tests. Check image pulls and host connectivity before attributing
