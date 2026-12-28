@@ -4,8 +4,6 @@ name: Publish test workloads
 on:
   push:
     branches: [main]
-    tags: ['v*']
-  workflow_dispatch:
 
 permissions: {}
 

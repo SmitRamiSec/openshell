@@ -49,7 +49,7 @@ export PATH="$CARGO_TARGET_DIR/debug:$PATH"
 
 #### Select the workload image
 
-Local builds use `ghcr.io/ai-openshell/openshell/e2e-python:latest` by default.
+Conformance uses `ghcr.io/ai-openshell/openshell/e2e-python:latest` by default.
 To pin the image to a published commit, run this from that checkout:
 
 ```shell

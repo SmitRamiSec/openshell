@@ -43,7 +43,6 @@ jobs:
       - name: Build openshell-conformance
         shell: nix develop -c bash -euo pipefail {0}
         env:
-          OPENSHELL_WORKLOAD_SHA: ${{ inputs.checkout-ref }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           TRIPLE: ${{ matrix.triple }}
         run: |

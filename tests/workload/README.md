@@ -3,17 +3,15 @@
 
 # E2E workload images
 
-Local builds use `ghcr.io/ai-openshell/openshell/e2e-<name>:latest` by default.
+Testkit uses `ghcr.io/ai-openshell/openshell/e2e-<name>:latest` by default.
 The [workload publisher](../../.github/workflows/publish-workloads.yml) updates
 `latest` from `main` after checking both Linux amd64 and arm64. For a
 specific build, replace `latest` with its full published commit SHA.
 
 Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
-to a complete image reference to override either default. The `main` CI
-conformance program pins `OPENSHELL_WORKLOAD_SHA` at compile time. Offline
-tmachine installers select preloaded `openshell/e2e-<name>:dev` images.
-The MCP suite also
-requires its [host runner](../suites/features/mcp-conformance/README.md).
+to a complete image reference to override the default. Offline tmachine
+installers use these overrides to select preloaded `openshell/e2e-<name>:dev`
+images. The MCP suite also requires its [host runner](../suites/features/mcp-conformance/README.md).
 
 ## Add a suite image
 

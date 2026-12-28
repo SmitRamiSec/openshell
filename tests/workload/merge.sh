@@ -6,7 +6,7 @@ empty_config=$(mktemp -d)
 trap 'rm -rf "$empty_config"' EXIT
 
 for ref in "$@"; do
-  # Preserve the image used by previously distributed binaries on reruns.
+  # Preserve the published image for this commit on reruns.
   if error=$(docker buildx imagetools inspect --raw "$ref" 2>&1 >/dev/null); then
     echo "Keeping published $ref"
   elif [[ "$error" == *"$ref: not found"* || "$error" == *"manifest unknown"* ]]; then
@@ -21,7 +21,7 @@ for ref in "$@"; do
       contains(["amd64", "arm64"])'
 done
 
-# A tag push or a rerun of an older commit must not move latest backwards.
+# A rerun of an older commit must not move latest backwards.
 if [[ ${GITHUB_REF:-} == refs/heads/main ]]; then
   head=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
   if [[ "$head" == "$GITHUB_SHA" ]]; then

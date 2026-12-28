@@ -29,17 +29,15 @@ pub fn python_image() -> String {
     workload_image("python")
 }
 
-/// Use the latest published image unless the build pins a SHA or the caller overrides it.
+/// Use the caller's image override or the latest published workload.
 pub fn workload_image(name: &str) -> String {
-    resolve(name, option_env!("OPENSHELL_WORKLOAD_SHA"), image_from_env)
+    resolve(name, image_from_env)
 }
 
-fn resolve(name: &str, sha: Option<&str>, lookup: impl FnOnce(&str) -> Option<String>) -> String {
+fn resolve(name: &str, lookup: impl FnOnce(&str) -> Option<String>) -> String {
     let key = name.replace('-', "_").to_ascii_uppercase();
-    lookup(&format!("OPENSHELL_TEST_{key}_IMAGE")).unwrap_or_else(|| {
-        let tag = sha.unwrap_or("latest");
-        format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{tag}")
-    })
+    lookup(&format!("OPENSHELL_TEST_{key}_IMAGE"))
+        .unwrap_or_else(|| format!("ghcr.io/ai-openshell/openshell/e2e-{name}:latest"))
 }
 
 fn image_from_env(var: &str) -> Option<String> {
@@ -50,21 +48,16 @@ fn image_from_env(var: &str) -> Option<String> {
 
 #[test]
 fn workload_references() {
-    let sha = "0123456789abcdef0123456789abcdef01234567";
     for (name, variable) in [
         ("python", "OPENSHELL_TEST_PYTHON_IMAGE"),
         ("mcp-conformance", "OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE"),
     ] {
         assert_eq!(
-            resolve(name, None, |_| None),
+            resolve(name, |_| None),
             format!("ghcr.io/ai-openshell/openshell/e2e-{name}:latest")
         );
         assert_eq!(
-            resolve(name, Some(sha), |_| None),
-            format!("ghcr.io/ai-openshell/openshell/e2e-{name}:{sha}")
-        );
-        assert_eq!(
-            resolve(name, Some(sha), |key| {
+            resolve(name, |key| {
                 assert_eq!(key, variable);
                 Some("mirror:local".into())
             }),
