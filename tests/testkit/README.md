@@ -210,7 +210,7 @@ plaintext and mTLS gateways. `OPENSHELL_WORKSPACE` selects the workspace
 (default `openshell` on PATH). The CLI always targets the same gateway and
 workspace as the SDK. Each test logs the gateway it used.
 
-Before running conformance, [prepare the Python workload image and test host](../suites/conformance/README.md#running-it).
+Before running conformance, [prepare the gateway and test host](../suites/conformance/README.md#running-it).
 Then wait for the gateway and run the suite:
 
 ```shell
@@ -247,6 +247,7 @@ tests. A program with no linked tests exits 2. See [openshell-conformance](../su
 | `list [FILTER]...` | Prints each test's name and description. Ignored tests are included and marked. |
 | `ready [--timeout SECS]` | Waits for the gateway, like `testkit-ready` (default 60 seconds). Exits 2 if it is not ready in time. |
 | `run [FILTER]...` | Runs the tests one at a time, each in its own process. Unix only. |
+| `nextest [ARGS]...` | Runs the program with an installed `cargo-nextest` using temporary metadata. |
 | `nextest-metadata DIR` | Writes a stub manifest and JSON metadata describing the prebuilt executable. |
 
 A filter selects tests whose name contains it. `run` also takes:
