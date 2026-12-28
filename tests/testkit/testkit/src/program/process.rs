@@ -10,7 +10,7 @@
 use std::io;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -137,6 +137,11 @@ fn signal_group(child: &Child, signal: libc::c_int) {
 }
 
 static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static SUSPEND: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_suspend(_: libc::c_int) {
+    SUSPEND.store(true, Ordering::SeqCst);
+}
 
 extern "C" fn on_stop(signal: libc::c_int) {
     PENDING_SIGNAL.store(signal, Ordering::SeqCst);
@@ -147,6 +152,7 @@ extern "C" fn on_stop(signal: libc::c_int) {
 /// only through us. Let nextest shut down its own tests before cleanup.
 pub fn run_nextest(command: &mut Command) -> io::Result<ExitStatus> {
     install_stop_handlers()?;
+    install_handler(libc::SIGTSTP, on_suspend)?;
     let mut child = spawn(command)?;
     loop {
         if let Some(status) = child.try_wait()? {
@@ -156,6 +162,15 @@ pub fn run_nextest(command: &mut Command) -> io::Result<ExitStatus> {
         if signal != 0 {
             // SAFETY: the child has not been reaped, so its PID cannot be reused.
             unsafe { libc::kill(pid(&child), signal) };
+        } else if SUSPEND.swap(false, Ordering::SeqCst) {
+            // Nextest handles job control for its tests. Stop ourselves only
+            // after notifying it, and resume it when the shell resumes us.
+            // SAFETY: the runner is unreaped and raise targets this process.
+            unsafe {
+                libc::kill(pid(&child), libc::SIGTSTP);
+                libc::raise(libc::SIGSTOP);
+                libc::kill(pid(&child), libc::SIGCONT);
+            }
         }
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -166,16 +181,21 @@ pub fn run_nextest(command: &mut Command) -> io::Result<ExitStatus> {
 /// only the supervisor, which must stop the test.
 pub fn install_stop_handlers() -> io::Result<()> {
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: the handler only touches an atomic, which is
-        // async-signal-safe.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_stop as *const () as libc::sighandler_t;
-            action.sa_flags = libc::SA_RESTART;
-            libc::sigemptyset(&raw mut action.sa_mask);
-            if libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == -1 {
-                return Err(io::Error::last_os_error());
-            }
+        install_handler(signal, on_stop)?;
+    }
+    Ok(())
+}
+
+fn install_handler(signal: libc::c_int, handler: extern "C" fn(libc::c_int)) -> io::Result<()> {
+    // SAFETY: the handler only touches an atomic, which is
+    // async-signal-safe.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handler as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        if libc::sigaction(signal, &raw const action, std::ptr::null_mut()) == -1 {
+            return Err(io::Error::last_os_error());
         }
     }
     Ok(())

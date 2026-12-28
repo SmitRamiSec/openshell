@@ -137,7 +137,7 @@ mod unix {
         },
     ];
 
-    pub static CHECKS: [Test; 15] = [
+    pub static CHECKS: [Test; 16] = [
         check("nextest_interface", || {
             Box::pin(async { nextest_interface() })
         }),
@@ -159,6 +159,9 @@ mod unix {
         }),
         check("nextest_forwards_cancellation", || {
             Box::pin(async { nextest_forwards_cancellation() })
+        }),
+        check("nextest_job_control", || {
+            Box::pin(async { nextest_job_control() })
         }),
         check("interrupt_stops_the_test_and_the_run", || {
             Box::pin(async { interrupt_stops_the_test_and_the_run() })
@@ -421,6 +424,46 @@ mod unix {
         assert!(elapsed >= Duration::from_millis(700), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
         assert!(stderr(&run).contains("TIMEOUT fixture::ignores_sigterm"));
+    }
+
+    fn nextest_job_control() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("cargo-nextest");
+        std::fs::write(
+            &runner,
+            r#"#!/bin/sh
+trap 'echo stopped > stopped' TSTP
+trap 'exit 42' CONT
+kill -TSTP -$PPID
+for i in 1 2 3 4 5; do /bin/sleep 1; done
+exit 1
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = program("fixtures", &["nextest"])
+            .process_group(0)
+            .current_dir(dir.path())
+            .env("PATH", dir.path())
+            .spawn()
+            .unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let mut status = 0;
+        // SAFETY: wait for our own child with a valid status pointer.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED) },
+            pid
+        );
+        assert!(libc::WIFSTOPPED(status));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join("stopped").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // SAFETY: resume our stopped child.
+        unsafe { libc::kill(pid, libc::SIGCONT) };
+        assert_eq!(child.wait().unwrap().code(), Some(42));
+        assert!(dir.path().join("stopped").exists());
     }
 
     fn nextest_forwards_cancellation() {
