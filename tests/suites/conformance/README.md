@@ -50,12 +50,8 @@ export PATH="$CARGO_TARGET_DIR/debug:$PATH"
 #### Select the workload image
 
 Conformance uses `ghcr.io/ai-openshell/openshell/e2e-python` by default
-(`latest` on Docker and Kubernetes).
-To pin the image to a published commit, run this from that checkout:
-
-```shell
-export OPENSHELL_TEST_PYTHON_IMAGE="ghcr.io/ai-openshell/openshell/e2e-python:$(git rev-parse HEAD)"
-```
+(`latest` on Docker and Kubernetes). To use a different image, set
+`OPENSHELL_TEST_PYTHON_IMAGE` on the test host to the full image reference.
 
 For offline use, build and select the local image:
 
@@ -65,8 +61,7 @@ tasks/scripts/e2e-build-workload.sh
 ```
 
 If the driver uses a separate image store, load `openshell/e2e-python:dev`
-there or push it to a registry the driver can pull from. For a registry,
-export `OPENSHELL_TEST_PYTHON_IMAGE` with the full image reference on the test host.
+there or push it to a registry the driver can pull from and update the override.
 
 ### Select a gateway
 
