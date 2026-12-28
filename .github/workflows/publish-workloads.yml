@@ -38,6 +38,11 @@ jobs:
 
   publish:
     needs: build
+    # Serialize the main-head check and latest updates across commits.
+    concurrency:
+      group: workload-image-indexes
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
