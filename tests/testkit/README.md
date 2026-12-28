@@ -81,9 +81,10 @@ fails. A killed test process skips cleanup, so names are unique to the run.
   can make, such as one with `policy_yaml(...)` or `--no-keep`. `create()`
   detaches and returns the `Sandbox`, `create_ready()` also waits for Ready,
   and `run()` returns the attached CLI output.
-- Sandbox names are limited to `testkit::MAX_SANDBOX_NAME_LEN` (19)
-  characters, so a sandbox suffix can have at most 5. `cx.sandbox`,
-  `cx.cli_sandbox` and `cx.track` panic on a longer name.
+- Sandbox names are limited to `testkit::MAX_SANDBOX_NAME_LEN` (63)
+  characters. `cx.sandbox`, `cx.cli_sandbox`, and `cx.track` panic on a
+  longer name. When testing a gateway with the legacy 19-character limit,
+  keep sandbox suffixes to five characters.
 - `cx.track(name)` to register a sandbox created some other way, such as
   through the CLI, for cleanup. Call it before the
   create, so a create that fails after the gateway accepted it is still cleaned
@@ -271,18 +272,9 @@ test target with `harness = false` therefore also runs under `cargo test`
 and nextest. In that mode tests run in one process, one at a time unless
 `--test-threads` says otherwise.
 
-To run a prebuilt program with nextest (no Cargo or checkout required), write
-metadata to a fresh directory on the machine where the program will run:
-
-```shell
-openshell-conformance nextest-metadata metadata
-cargo-nextest nextest run --cargo-metadata metadata/cargo-metadata.json \
-  --binaries-metadata metadata/binaries-metadata.json --test-threads 4
-```
-
-The metadata refers to the binary's absolute path. Regenerate it if the
-binary moves. Tests run from the metadata directory, so give paths such as
-`OPENSHELL_BIN` as absolute paths.
+See [running a prebuilt program with nextest](../suites/conformance/README.md#run-in-parallel-with-nextest)
+for parallel runs, persistent JUnit reports and raw metadata examples.
+Regenerate metadata if you move the binary.
 
 A test's name is its module path without the crate name, then its function
 name, as in nextest. Its family, which groups tests in the JUnit report, is
