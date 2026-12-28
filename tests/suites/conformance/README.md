@@ -59,9 +59,15 @@ the endpoint supplied by the operator. For example, for local plaintext:
 openshell gateway add http://127.0.0.1:8080 --name my-gateway
 ```
 
-For local mTLS, put the operator-provided `ca.crt`, `tls.crt` and private
-`tls.key` in `${XDG_CONFIG_HOME:-$HOME/.config}/openshell/gateways/my-gateway/mtls/`
-and use `openshell gateway add https://localhost:8080 --local --name my-gateway`.
+For local mTLS, stage the operator's bundle in a private directory such as
+`$HOME/my-gateway-tls` with files `ca.crt`, `client/tls.crt` and
+`client/tls.key`. Select that bundle explicitly during registration:
+
+```shell
+OPENSHELL_LOCAL_TLS_DIR="$HOME/my-gateway-tls" \
+  openshell gateway add https://localhost:8080 --local --name my-gateway
+```
+
 Browser authentication is unsupported. Unset `OPENSHELL_GATEWAY_ENDPOINT`
 because it overrides the named endpoint. Set `OPENSHELL_WORKSPACE` if you
 need a workspace other than `default`.
@@ -89,17 +95,24 @@ openshell-conformance nextest --test-threads 4
 openshell-conformance nextest -E 'test(cli_create_exec_list_delete)'
 ```
 
-For older programs with `nextest-metadata` but no shortcut, or for custom CI,
-keep the binary in place and generate metadata in a fresh directory:
+The shortcut deletes its temporary workspace, including reports in nextest's
+default store. To keep JUnit reports or use older programs with
+`nextest-metadata` but no shortcut, keep the binary in place and run:
 
 ```shell
-metadata=$(mktemp -d)
+metadata=$(mktemp -d "$PWD/conformance.XXXXXXXX")
 openshell-conformance nextest-metadata "$metadata"
+cat > "$metadata/nextest.toml" <<'EOF'
+[profile.default.junit]
+path = "junit.xml"
+EOF
 cargo-nextest nextest run --cargo-metadata "$metadata/cargo-metadata.json" \
-  --binaries-metadata "$metadata/binaries-metadata.json"
+  --binaries-metadata "$metadata/binaries-metadata.json" \
+  --config-file "$metadata/nextest.toml"
 ```
 
-Remove the metadata directory when finished. From a source checkout, Cargo
+Copy `$metadata/target/nextest/default/junit.xml` before removing the
+metadata directory. From a source checkout, Cargo
 can build and run the same suite:
 
 ```shell

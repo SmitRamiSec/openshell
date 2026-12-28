@@ -10,7 +10,7 @@
 use std::io;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -136,8 +136,29 @@ fn signal_group(child: &Child, signal: libc::c_int) {
     }
 }
 
-extern "C" fn on_stop(_signal: libc::c_int) {
+static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn on_stop(signal: libc::c_int) {
+    PENDING_SIGNAL.store(signal, Ordering::SeqCst);
     STOP_REQUESTS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Isolate the runner from terminal signals so it receives each cancellation
+/// only through us. Let nextest shut down its own tests before cleanup.
+pub fn run_nextest(command: &mut Command) -> io::Result<ExitStatus> {
+    install_stop_handlers()?;
+    let mut child = spawn(command)?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let signal = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
+        if signal != 0 {
+            // SAFETY: the child has not been reaped, so its PID cannot be reused.
+            unsafe { libc::kill(pid(&child), signal) };
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
 }
 
 /// Count `SIGINT`, `SIGTERM`, and `SIGHUP` as stop requests instead of dying.

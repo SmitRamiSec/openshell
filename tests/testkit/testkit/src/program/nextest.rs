@@ -14,22 +14,28 @@ use serde_json::json;
 pub fn run(package: &str, binary: &str, args: Vec<OsString>) -> io::Result<ExitCode> {
     let dir = tempfile::tempdir()?;
     write(dir.path(), package, binary)?;
-    let status = Command::new("cargo-nextest")
+    let mut command = Command::new("cargo-nextest");
+    command
         .args(["nextest", "run", "--cargo-metadata"])
         .arg(dir.path().join("cargo-metadata.json"))
         .arg("--binaries-metadata")
         .arg(dir.path().join("binaries-metadata.json"))
-        .args(args)
-        .status()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                io::Error::new(error.kind(), format!(
-                    "cargo-nextest not found on PATH; install it from https://nexte.st/docs/installation/ or use `{binary} run`"
-                ))
-            } else {
-                io::Error::new(error.kind(), format!("run cargo-nextest: {error}"))
-            }
-        })?;
+        .args(args);
+    #[cfg(unix)]
+    let status = super::process::run_nextest(&mut command);
+    #[cfg(not(unix))]
+    let status = command.status();
+    let status = status.map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            let message = format!(
+                "cargo-nextest not found on PATH; install it from https://nexte.st/docs/installation/ \
+                 or use `{binary} run`"
+            );
+            io::Error::new(error.kind(), message)
+        } else {
+            io::Error::new(error.kind(), format!("run cargo-nextest: {error}"))
+        }
+    })?;
     Ok(ExitCode::from(
         status
             .code()

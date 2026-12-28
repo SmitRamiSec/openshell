@@ -137,7 +137,7 @@ mod unix {
         },
     ];
 
-    pub static CHECKS: [Test; 14] = [
+    pub static CHECKS: [Test; 15] = [
         check("nextest_interface", || {
             Box::pin(async { nextest_interface() })
         }),
@@ -156,6 +156,9 @@ mod unix {
         }),
         check("sigterm_is_followed_by_sigkill", || {
             Box::pin(async { sigterm_is_followed_by_sigkill() })
+        }),
+        check("nextest_forwards_cancellation", || {
+            Box::pin(async { nextest_forwards_cancellation() })
         }),
         check("interrupt_stops_the_test_and_the_run", || {
             Box::pin(async { interrupt_stops_the_test_and_the_run() })
@@ -418,6 +421,37 @@ mod unix {
         assert!(elapsed >= Duration::from_millis(700), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
         assert!(stderr(&run).contains("TIMEOUT fixture::ignores_sigterm"));
+    }
+
+    fn nextest_forwards_cancellation() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (signal, target) in [("TERM", "$PPID"), ("INT", "-$PPID")] {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = dir.path().join("cargo-nextest");
+            let scratch = dir.path().join("scratch");
+            std::fs::create_dir(&scratch).unwrap();
+            // Signal the wrapper alone, then simulate Ctrl-C to its process group.
+            std::fs::write(
+                &runner,
+                format!(
+                    r#"#!/bin/sh
+trap 'test -f "$4" && exit 42' {signal}
+kill -{signal} {target}
+for i in 1 2 3 4 5; do /bin/sleep 1; done
+exit 1
+"#
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut command = program("fixtures", &["nextest"]);
+            command
+                .process_group(0)
+                .env("PATH", dir.path())
+                .env("TMPDIR", &scratch);
+            assert_eq!(output(command).status.code(), Some(42));
+            assert!(scratch.read_dir().unwrap().next().is_none());
+        }
     }
 
     fn interrupt_stops_the_test_and_the_run() {
