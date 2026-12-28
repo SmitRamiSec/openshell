@@ -250,8 +250,14 @@ in
   # node-local, through the agent on the gateway's node.
   (k3sInstaller {
     name = "k3s-spire";
-    fixtures = [ "spire" ];
-    values = [ (chartValues "values-supervisor-spiffe.yaml") ];
+    fixtures = [
+      "spire"
+      "token-exchange"
+    ];
+    values = [
+      (chartValues "values-supervisor-spiffe.yaml")
+      "${ansible}/playbooks/files/k3s-values-token-exchange.yaml"
+    ];
     tls = true;
   })
   (k3sInstaller {

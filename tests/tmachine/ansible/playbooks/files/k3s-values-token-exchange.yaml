@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Trust the HTTPS refresh issuer on the test host.
+server:
+  extraEnv:
+    - name: SSL_CERT_FILE
+      value: /etc/refresh-issuer/ca.crt
+  extraVolumes:
+    - name: refresh-issuer
+      configMap:
+        name: refresh-issuer
+  extraVolumeMounts:
+    - name: refresh-issuer
+      mountPath: /etc/refresh-issuer
+      readOnly: true

@@ -1,26 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Provider token grants: the gateway and the supervisor exchange SPIFFE
-//! JWT-SVIDs at token endpoints the test runs, and the supervisor injects the
-//! results into requests to a protected target.
-//!
-//! The gateway and supervisors fetch JWT-SVIDs from the environment's
-//! Workload APIs ([`spiffe_support`]). The token endpoints and targets are
-//! [`HttpRecorder`]s on the test host. The gateway and Podman's host-network
-//! supervisors reach the token endpoints on loopback, which the token
-//! endpoint transport policy allows over plain HTTP. Sandboxes reach the
-//! targets through [`TEST_HOST`]. Tests never print the fixture tokens,
-//! though none are real.
+//! The gateway exchanges SPIRE JWT-SVIDs through an in-cluster Service.
+//! The shared supervisor injects the resulting credentials into requests
+//! to a protected target on the test host.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use host_server_support::{HttpRecorder, Request, Response, TEST_HOST};
+use host_server_support::{HttpRecorder, Request, Response, TEST_HOST, TestCa};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
+use kube_support::Cluster;
 use serde_json::json;
-use spiffe_support::{Bundle, ISSUER, SUPERVISOR_SUBJECT};
+use spire_support::{
+    CALL_TIMEOUT, CLIENT_ASSERTION_TYPE, Spire, TOKEN_TYPE_ACCESS_TOKEN, expose_token_service,
+};
 use testkit::policy::{Access, Endpoint as _};
 use testkit::sdk::raw::proto;
 use testkit::{
@@ -37,18 +33,34 @@ const ROUTE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_SUBJECT_TOKEN: &str = "stored-user-token";
 const INTERMEDIATE_TOKEN: &str = "intermediate-token";
 const FINAL_ACCESS_TOKEN: &str = "final-access-token";
-const TOKEN_TYPE_ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
-const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-spiffe";
+const ISSUER: &str = "https://spire.openshell.local";
 const IDENTITY_AUDIENCE: &str = "identity-proxy";
 const IDENTITY_JWT_AUDIENCE: &str = "https://identity.openshell-e2e.test";
 const IDENTITY_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const SUBJECT_TOKEN_ENV: &str = "subject_token";
 
+async fn register(cx: &Context, cluster: &Cluster, sandbox: &Sandbox) -> Result<String> {
+    let gateway = spire_support::gateway_id(cluster).await?;
+    spire_support::register(
+        cx,
+        cluster,
+        &Spire::from_env()?,
+        &gateway,
+        sandbox,
+        &spire_support::broker_agent_parent_id(),
+    )
+    .await?;
+    Ok(spire_support::spiffe_id(&gateway, sandbox.id()))
+}
+
 /// After the stored user token expires, the gateway refreshes it and the same
 /// sandbox exchanges the renewed token without seeing either credential.
 #[testkit::test]
 async fn exchange_uses_renewed_subject_in_running_sandbox(cx: &mut Context) -> testkit::Result {
-    let issuer = HttpRecorder::serve(|request| {
+    let cluster = Cluster::from_env().await?;
+    // Refresh requires HTTPS even for in-cluster Services.
+    let tls = TestCa::from_env()?.leaf(&[TEST_HOST])?;
+    let issuer = HttpRecorder::serve_tls(&tls, |request| {
         let form = token_form(request);
         if is_post(request, "/refresh")
             && form.get("grant_type").map(String::as_str) == Some("refresh_token")
@@ -57,6 +69,11 @@ async fn exchange_uses_renewed_subject_in_running_sandbox(cx: &mut Context) -> t
         {
             return token_response(Some("alice-renewed"), 3600);
         }
+        token_response(None, 0)
+    })
+    .await?;
+    let exchange = HttpRecorder::serve(|request| {
+        let form = token_form(request);
         let token = match form.get("subject_token").map(String::as_str) {
             Some("alice-original") => Some("intermediate-original"),
             Some("alice-renewed") => Some("intermediate-renewed"),
@@ -67,6 +84,7 @@ async fn exchange_uses_renewed_subject_in_running_sandbox(cx: &mut Context) -> t
         token_response(token, 300)
     })
     .await?;
+    let endpoint = expose_token_service(cx, &cluster, exchange.port).await?;
     let target = HttpRecorder::serve(|request| {
         let expected = format!("Bearer final-{}", request.path().trim_start_matches('/'));
         Response::new(if request.headers("authorization") == [expected] {
@@ -81,7 +99,7 @@ async fn exchange_uses_renewed_subject_in_running_sandbox(cx: &mut Context) -> t
         .credential(Credential::new(SUBJECT_TOKEN_ENV).required().refresh(
             proto::ProviderCredentialRefresh {
                 strategy: proto::ProviderCredentialRefreshStrategy::Oauth2RefreshToken as i32,
-                token_url: format!("http://127.0.0.1:{}/refresh", issuer.port),
+                token_url: format!("https://{TEST_HOST}:{}/refresh", issuer.port),
                 ..Default::default()
             },
         ))
@@ -92,7 +110,7 @@ async fn exchange_uses_renewed_subject_in_running_sandbox(cx: &mut Context) -> t
                 .token_grant(proto::ProviderCredentialTokenGrant {
                     audience: "reader".into(),
                     cache_ttl: seconds(0),
-                    ..token_exchange(&format!("http://127.0.0.1:{}/token", issuer.port))
+                    ..token_exchange(&endpoint)
                 }),
         )
         .endpoint(TEST_HOST, target.port, |ep| {
@@ -112,6 +130,7 @@ async fn exchange_uses_renewed_subject_in_running_sandbox(cx: &mut Context) -> t
         .providers([provider.as_str()])
         .create_ready()
         .await?;
+    register(cx, &cluster, &sandbox).await?;
     let script = format!(
         r#"import http.client, os, sys
 assert 'subject_token' not in os.environ
@@ -122,11 +141,14 @@ print(c.getresponse().status)
 "#,
         target.port
     );
-    let first = sandbox.run_python(&script, &["original"]).await?;
-    testkit::ensure!(
-        first.stdout.trim() == "200",
-        "exchange with the original subject failed"
-    );
+    sandbox
+        .poll_exec(
+            "exchange with the original subject",
+            CALL_TIMEOUT,
+            ["python3", "-c", &script, "original"],
+            |output| output.exit_code == 0 && output.stdout.trim() == "200",
+        )
+        .await?;
     // Mark the original subject expired. The background worker must replace it
     // before the same sandbox can reach the renewed route.
     cx.cli_with_env(
@@ -175,19 +197,19 @@ print(c.getresponse().status)
 /// workload.
 #[testkit::test]
 async fn independent_grants_across_sandboxes(cx: &mut Context) -> testkit::Result {
+    let cluster = Cluster::from_env().await?;
     let bundle = Arc::new(Bundle::from_env()?);
     let observations = Arc::new(GrantObservations::default());
     let token = HttpRecorder::serve({
         let observations = Arc::clone(&observations);
-        move |request| exchange_token(request, &observations)
-    })
-    .await?;
-    let identity = HttpRecorder::serve({
-        let observations = Arc::clone(&observations);
         let bundle = Arc::clone(&bundle);
-        move |request| issue_identity(request, &observations, &bundle)
+        move |request| match request.path() {
+            "/identity-token" => issue_identity(request, &observations, &bundle),
+            _ => exchange_token(request, &observations, &bundle),
+        }
     })
     .await?;
+    let endpoint = expose_token_service(cx, &cluster, token.port).await?;
     let target = HttpRecorder::serve({
         let observations = Arc::clone(&observations);
         let bundle = Arc::clone(&bundle);
@@ -197,20 +219,22 @@ async fn independent_grants_across_sandboxes(cx: &mut Context) -> testkit::Resul
     let target_port = target.port;
 
     let mut sandboxes = Vec::new();
-    for instance in ["a", "b"] {
+    for (index, instance) in ["a", "b"].into_iter().enumerate() {
         let provider = cx.name(&format!("grants-{instance}"));
-        let profile = grants_profile(&provider, token.port, identity.port, target_port, instance)
-            .to_yaml()?;
+        let profile = grants_profile(&provider, &endpoint, target_port, instance).to_yaml()?;
         let subject = format!("{USER_SUBJECT_TOKEN}-{instance}");
         cx.install_provider(&provider, &profile, &[(SUBJECT_TOKEN_ENV, &subject)])
             .await?;
-        sandboxes.push(
-            cx.sandbox(&format!("pte{instance}"))
-                .image(testkit::python_image())
-                .providers([provider.as_str()])
-                .create_ready()
-                .await?,
-        );
+        let sandbox = cx
+            .sandbox(&format!("pte{instance}"))
+            .image(testkit::python_image())
+            .providers([provider.as_str()])
+            .create_ready()
+            .await?;
+        bundle.subjects[index]
+            .set(register(cx, &cluster, &sandbox).await?)
+            .unwrap();
+        sandboxes.push(sandbox);
     }
     let [a, b] = &sandboxes[..] else {
         unreachable!("two sandboxes")
@@ -278,6 +302,7 @@ async fn independent_grants_across_sandboxes(cx: &mut Context) -> testkit::Resul
 /// grant sends the target nothing.
 #[testkit::test]
 async fn routes_recover_and_select_a_b_a_on_one_connection(cx: &mut Context) -> testkit::Result {
+    let cluster = Cluster::from_env().await?;
     let grants = Arc::new(RouteGrantState::default());
     let token = HttpRecorder::builder()
         .read_timeout(ROUTE_READ_TIMEOUT)
@@ -286,6 +311,7 @@ async fn routes_recover_and_select_a_b_a_on_one_connection(cx: &mut Context) -> 
             move |request| route_token(request, &grants)
         })
         .await?;
+    let endpoint = expose_token_service(cx, &cluster, token.port).await?;
     let target = HttpRecorder::builder()
         .read_timeout(ROUTE_READ_TIMEOUT)
         .serve(route_target)
@@ -295,7 +321,7 @@ async fn routes_recover_and_select_a_b_a_on_one_connection(cx: &mut Context) -> 
     let mut providers = Vec::new();
     for route in ["a", "b"] {
         let provider = cx.name(&format!("route-{route}"));
-        let profile = route_profile(&provider, token.port, target_port, route).to_yaml()?;
+        let profile = route_profile(&provider, &endpoint, target_port, route).to_yaml()?;
         let stored = format!("stored-{route}");
         cx.install_provider(&provider, &profile, &[(SUBJECT_TOKEN_ENV, &stored)])
             .await?;
@@ -308,6 +334,7 @@ async fn routes_recover_and_select_a_b_a_on_one_connection(cx: &mut Context) -> 
         .create_ready()
         .await?;
 
+    register(cx, &cluster, &sandbox).await?;
     grants.fail_next_b.store(true, Ordering::SeqCst);
     // The supervisor mediates direct workload connections as CONNECT.
     // HTTPConnection keeps one client socket for the A/B/A run.
@@ -343,7 +370,17 @@ print('route-recovery-a-b-a-ok')
 "#
     );
 
-    let failed = sandbox.run_python(&failure_script, &[]).await?;
+    // Registration propagation can itself cause a 502. Only the token
+    // endpoint's controlled failure starts the recovery check.
+    let failed = sandbox
+        .poll_exec(
+            "the controlled route B failure",
+            CALL_TIMEOUT,
+            ["python3", "-c", &failure_script],
+            |_| !grants.fail_next_b.load(Ordering::SeqCst),
+        )
+        .await?
+        .success()?;
     let request_id = failed
         .stdout
         .lines()
@@ -422,12 +459,61 @@ print('route-recovery-a-b-a-ok')
             "{path} did not carry exactly its own route's token"
         );
     }
-    let exchanges = grants.supervisor_requests.lock().expect("lock").clone();
+    let exchanges = grants.final_requests.lock().expect("lock").clone();
     testkit::ensure!(
         exchanges == ["b", "a", "b"],
-        "the supervisor exchanged tokens for routes {exchanges:?}; expected B (failed), A, B and A from its cache"
+        "final exchanges for routes {exchanges:?}; expected B (failed), A, B and A from cache"
     );
     Ok(())
+}
+
+struct Bundle {
+    keys: JwkSet,
+    subjects: [OnceLock<String>; 2],
+}
+
+impl Bundle {
+    fn from_env() -> Result<Self> {
+        let path = testkit::required_env(
+            "OPENSHELL_TEST_SPIRE_BUNDLE",
+            "the SPIRE server's public bundle",
+        )?;
+        let bytes = std::fs::read(path).context("read SPIRE bundle")?;
+        let mut bundle: serde_json::Value =
+            serde_json::from_slice(&bytes).context("parse SPIRE bundle")?;
+        bundle["keys"]
+            .as_array_mut()
+            .ok_or_else(|| Error::msg("missing SPIRE keys"))?
+            .retain(|key| key["use"] == "jwt-svid");
+        let keys =
+            serde_json::from_value::<JwkSet>(bundle).context("parse SPIRE JWT authorities")?;
+        testkit::ensure!(!keys.keys.is_empty(), "no JWT authorities in SPIRE bundle");
+        Ok(Self {
+            keys,
+            subjects: Default::default(),
+        })
+    }
+
+    fn verify(&self, index: usize, token: &str, audience: &str) -> bool {
+        let Some(subject) = self.subjects[index].get() else {
+            return false;
+        };
+        let Ok(header) = jsonwebtoken::decode_header(token) else {
+            return false;
+        };
+        let Some(jwk) = header.kid.as_deref().and_then(|kid| self.keys.find(kid)) else {
+            return false;
+        };
+        let Ok(key) = DecodingKey::from_jwk(jwk) else {
+            return false;
+        };
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_issuer(&[ISSUER]);
+        validation.set_audience(&[audience]);
+        validation.sub = Some(subject.clone());
+        validation.set_required_spec_claims(&["exp", "iss", "sub", "aud"]);
+        openshell_crypto::jwt::decode::<serde_json::Value>(token, &key, &validation).is_ok()
+    }
 }
 
 #[derive(Default)]
@@ -450,10 +536,13 @@ impl GrantObservations {
     }
 }
 
-/// The gateway's and the supervisor's token exchanges. The gateway trades
-/// the stored subject token for an intermediate token addressed to the
-/// supervisor's SPIFFE ID; the supervisor trades that for the final token.
-fn exchange_token(request: &Request, observations: &GrantObservations) -> Response {
+/// The gateway trades the stored subject token for an intermediate token
+/// addressed to the sandbox's SPIFFE ID, then redeems it as that sandbox.
+fn exchange_token(
+    request: &Request,
+    observations: &GrantObservations,
+    bundle: &Bundle,
+) -> Response {
     let form = token_form(request);
     let field = |name: &str| form.get(name).map_or("", String::as_str);
     let valid = is_post(request, "/token")
@@ -468,7 +557,9 @@ fn exchange_token(request: &Request, observations: &GrantObservations) -> Respon
             break;
         }
         if field("subject_token") == format!("{USER_SUBJECT_TOKEN}-{instance}")
-            && field("audience") == SUPERVISOR_SUBJECT
+            && bundle.subjects[index]
+                .get()
+                .is_some_and(|id| id == field("audience"))
             && field("scope").is_empty()
         {
             access_token = Some(format!("{INTERMEDIATE_TOKEN}-{instance}"));
@@ -486,7 +577,7 @@ fn exchange_token(request: &Request, observations: &GrantObservations) -> Respon
     token_response(access_token.as_deref(), 600)
 }
 
-/// A client-credentials grant that checks the supervisor's JWT-SVID and
+/// A client-credentials grant that checks the sandbox's JWT-SVID and
 /// returns it as the access token. No new grant type or sandbox-visible
 /// credential is needed to exercise custom-header injection.
 fn issue_identity(
@@ -502,7 +593,8 @@ fn issue_identity(
             && field("grant_type") == "client_credentials"
             && field("client_assertion_type") == IDENTITY_ASSERTION_TYPE
             && field("scope") == "identity.read"
-            && bundle.verify_supervisor_svid(
+            && bundle.verify(
+                index,
                 field("client_assertion"),
                 &identity_jwt_audience(instance),
             );
@@ -525,12 +617,12 @@ fn protected_target(
 ) -> Response {
     let bearer = request.headers("authorization");
     let identity = request.headers("x-workload-jwt");
-    let ok = ["a", "b"].into_iter().any(|instance| {
+    let ok = ["a", "b"].into_iter().enumerate().any(|(index, instance)| {
         request.method() == "GET"
             && request.path() == format!("/resource/{instance}")
             && bearer == [format!("Bearer {FINAL_ACCESS_TOKEN}-{instance}")]
             && identity.len() == 1
-            && bundle.verify_supervisor_svid(&identity[0], &identity_jwt_audience(instance))
+            && bundle.verify(index, &identity[0], &identity_jwt_audience(instance))
     });
     if ok {
         Response::text("independent-grants-ok")
@@ -608,7 +700,7 @@ except urllib.error.HTTPError as error:
     let output = sandbox
         .poll_exec(
             &format!("{path} to answer from sandbox {}", sandbox.name()),
-            Duration::from_secs(20),
+            CALL_TIMEOUT,
             ["python3", "-c", &script],
             |output| output.exit_code == 0,
         )
@@ -627,12 +719,10 @@ except urllib.error.HTTPError as error:
 /// the token endpoints deny.
 fn grants_profile(
     profile_type: &str,
-    token_port: u16,
-    identity_port: u16,
+    token_endpoint: &str,
     target_port: u16,
     instance: &str,
 ) -> Profile {
-    let token_endpoint = format!("http://127.0.0.1:{token_port}/token");
     Profile::new(profile_type)
         .display_name("Token exchange test")
         .credential(Credential::new(SUBJECT_TOKEN_ENV).required())
@@ -648,7 +738,7 @@ fn grants_profile(
                         &format!("denied-service-{instance}"),
                     )],
                     cache_ttl: seconds(300),
-                    ..token_exchange(&token_endpoint)
+                    ..token_exchange(token_endpoint)
                 }),
         )
         .credential(
@@ -657,7 +747,7 @@ fn grants_profile(
                 .header_name("X-Workload-Jwt")
                 .token_grant(proto::ProviderCredentialTokenGrant {
                     grant_type: proto::ProviderCredentialTokenGrantType::ClientCredentials as i32,
-                    token_endpoint: format!("http://127.0.0.1:{identity_port}/identity-token"),
+                    token_endpoint: token_endpoint.replace("/token", "/identity-token"),
                     audience: format!("{IDENTITY_AUDIENCE}-{instance}"),
                     scopes: vec!["identity.read".to_string()],
                     jwt_svid_audience: identity_jwt_audience(instance),
@@ -679,7 +769,12 @@ fn grants_profile(
 /// A profile with one token-exchange bearer grant bound to `/<route>/**`.
 /// Each route has its own audience, so the token endpoint can tell which
 /// endpoint's grant the supervisor selected.
-fn route_profile(profile_type: &str, token_port: u16, target_port: u16, route: &str) -> Profile {
+fn route_profile(
+    profile_type: &str,
+    token_endpoint: &str,
+    target_port: u16,
+    route: &str,
+) -> Profile {
     Profile::new(profile_type)
         .display_name("Token exchange route test")
         .credential(Credential::new(SUBJECT_TOKEN_ENV).required())
@@ -690,7 +785,7 @@ fn route_profile(profile_type: &str, token_port: u16, target_port: u16, route: &
                 .token_grant(proto::ProviderCredentialTokenGrant {
                     audience: format!("audience-{route}"),
                     cache_ttl: seconds(300),
-                    ..token_exchange(&format!("http://127.0.0.1:{token_port}/token"))
+                    ..token_exchange(token_endpoint)
                 }),
         )
         .endpoint(TEST_HOST, target_port, |ep| {
@@ -761,11 +856,11 @@ async fn wait_for_grant_failure(sandbox: &Sandbox, present: bool) -> Result<serd
 #[derive(Default)]
 struct RouteGrantState {
     fail_next_b: AtomicBool,
-    supervisor_requests: Mutex<Vec<String>>,
+    final_requests: Mutex<Vec<String>>,
     failed_request_id: Mutex<Option<String>>,
 }
 
-/// The route grants' token endpoint. It records each supervisor exchange's
+/// The route grants' token endpoint. It records each final exchange's
 /// route, and fails the next one for B with a 503 when `fail_next_b` is set.
 fn route_token(request: &Request, state: &RouteGrantState) -> Response {
     let form = token_form(request);
@@ -776,17 +871,15 @@ fn route_token(request: &Request, state: &RouteGrantState) -> Response {
         "stored-b" | "intermediate-b" => "b",
         _ => "",
     };
-    let supervisor = subject.starts_with("intermediate-");
-    // The gateway's exchange targets the supervisor's SPIFFE ID; the
-    // supervisor's targets the route's audience.
+    let final_exchange = subject.starts_with("intermediate-");
     let valid = !route.is_empty()
         && is_post(request, "/token")
         && !field("client_assertion").is_empty()
         && !field("audience").is_empty()
-        && (!supervisor || field("audience") == format!("audience-{route}"));
-    let fail = if valid && supervisor {
+        && (!final_exchange || field("audience") == format!("audience-{route}"));
+    let fail = if valid && final_exchange {
         state
-            .supervisor_requests
+            .final_requests
             .lock()
             .expect("lock")
             .push(route.to_owned());
@@ -798,7 +891,11 @@ fn route_token(request: &Request, state: &RouteGrantState) -> Response {
         *state.failed_request_id.lock().expect("lock") = request.header("x-openshell-request-id");
         Response::json(&json!({"error": "temporary_failure"})).status(503)
     } else if valid {
-        let stage = if supervisor { "final" } else { "intermediate" };
+        let stage = if final_exchange {
+            "final"
+        } else {
+            "intermediate"
+        };
         Response::json(
             &json!({"access_token": format!("{stage}-{route}"), "token_type": "Bearer", "expires_in": 300}),
         )
