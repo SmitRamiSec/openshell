@@ -4,8 +4,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import yaml
 
 
 def _load_release_module():
@@ -20,6 +25,90 @@ def _load_release_module():
 
 
 release = _load_release_module()
+
+
+def _release_jobs(name: str) -> dict:
+    path = Path(__file__).resolve().parents[2] / ".github/workflows" / name
+    return yaml.load(path.read_text(), Loader=yaml.BaseLoader)["jobs"]
+
+
+def test_release_workload_support_follows_selected_source(tmp_path: Path) -> None:
+    build = _release_jobs("release-build.yml")
+    steps = build["compute-versions"]["steps"]
+    detect = next(step["run"] for step in steps if step.get("id") == "workloads")
+    output = tmp_path / "output"
+    for supported in ("false", "true"):
+        if supported == "true":
+            script = tmp_path / "tests/workload/images.sh"
+            script.parent.mkdir(parents=True)
+            script.touch()
+        subprocess.run(
+            ["bash", "-ec", detect],
+            cwd=tmp_path,
+            env={**os.environ, "GITHUB_OUTPUT": str(output)},
+            check=True,
+        )
+        assert output.read_text().splitlines()[-1] == f"supported={supported}"
+    assert (
+        build["build-conformance"]["if"]
+        == "needs.compute-versions.outputs.workloads == 'true'"
+    )
+    for caller in ("release.yml", "release-prerelease.yml"):
+        assert (
+            _release_jobs(caller)["publish"]["with"]["workloads"]
+            == "${{ fromJSON(needs.build.outputs.workloads) }}"
+        )
+    publish = _release_jobs("release-publish.yml")
+    assert publish["workloads"]["if"] == "inputs.workloads"
+    for step in publish["assemble"]["steps"]:
+        if "conformance" in step.get("name", ""):
+            assert step["if"].startswith("inputs.workloads")
+    assert "inputs.workloads && 'success' || 'skipped'" in publish["release"]["if"]
+
+
+def test_conformance_partial_upload_retries(tmp_path: Path) -> None:
+    steps = _release_jobs("release-publish.yml")["assemble"]["steps"]
+    package = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Package conformance programs"
+    )
+    if shutil.which("gtar"):
+        package = 'tar() { gtar "$@"; }\n' + package
+    assets = tmp_path / "release"
+    assets.mkdir()
+    for arch in ("aarch64", "x86_64"):
+        program = (
+            tmp_path
+            / "programs"
+            / f"openshell-conformance-{arch}-unknown-linux-musl"
+            / "openshell-conformance"
+        )
+        program.parent.mkdir(parents=True)
+        program.write_text(arch)
+        os.utime(program, (100, 100))
+
+    def run() -> int:
+        return subprocess.run(
+            ["bash", "-c", package], cwd=tmp_path, check=False
+        ).returncode
+
+    assert run() == 0
+    sums = assets / "openshell-conformance-checksums-sha256.txt"
+    original = sums.read_bytes()
+    archive = assets / f"{program.parent.name}.tar.gz"
+    archive.unlink()
+    os.utime(program, (200, 200))
+    assert run() == 0
+    assert sums.read_bytes() == original
+    # Keep the old archive but rebuild its missing checksum from retained bytes.
+    sums.unlink()
+    program.write_text("different rebuild")
+    assert run() == 0
+    assert sums.read_bytes() == original
+    archive.unlink()
+    assert run() != 0
+    assert sums.read_bytes() == original
 
 
 def test_exact_tag_versions_are_stable_release_versions() -> None:
