@@ -5,9 +5,10 @@ Browse [the modules](src/) or use `list` below for current tests and description
 
 ## Running it
 
-Make the [Python workload image](../../workload/README.md) available to the
-gateway before running locally. If you use a different image reference, set
-`OPENSHELL_TEST_PYTHON_IMAGE` on the test host.
+Published programs select the matching [Python workload image](../../workload/README.md)
+by release tag or full development SHA. The driver pulls it from GHCR when
+creating the sandbox. For a mirror or offline installation, set
+`OPENSHELL_TEST_PYTHON_IMAGE` on the test host to the mirror or preloaded reference.
 
 Use a [named gateway](../../testkit/README.md#running-against-a-gateway) and
 install `git`, `ssh` and `ssh-keygen` on the test host. Sandboxes must reach
@@ -17,7 +18,14 @@ cluster ([#5409](https://github.com/ai-openshell/openshell/issues/5409)).
 ### The `openshell-conformance` program
 
 The standalone program runs the same tests as nextest without requiring Cargo
-on the test host. From the repository root:
+on the test host. With the matching CLI and program on `PATH`, run
+`openshell-conformance ready` and `openshell-conformance run --junit conformance.xml`.
+
+### Local builds
+
+Local builds default to `openshell/e2e-python:dev`. Build it with
+`tasks/scripts/e2e-build-workload.sh` and load it into the driver's image store,
+or set the override above. From the repository root:
 
 ```shell
 cargo build --locked --manifest-path tests/suites/conformance/Cargo.toml --bin openshell-conformance

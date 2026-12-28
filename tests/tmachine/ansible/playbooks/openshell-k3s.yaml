@@ -18,7 +18,10 @@
   gather_facts: false
   vars:
     workloads: "{{ query('ansible.builtin.varnames', '^openshell_workload_') | sort }}"
-    image_inputs: "{{ ['openshell_gateway_image', 'openshell_sandbox_image', 'openshell_supervisor_image'] + workloads }}"
+    # A feature selects its workloads. Environments without a selection use Python.
+    image_inputs: >-
+      {{ ['openshell_gateway_image', 'openshell_sandbox_image', 'openshell_supervisor_image']
+         + (workloads or ['openshell_e2e_python_image']) }}
     k3s_tls: "{{ openshell_k3s_tls | default(false) | bool }}"
     k3s_agent_sandbox_manifest: >-
       {{ 'agent-sandbox-' ~ openshell_k3s_agent_sandbox ~ '.yaml'
@@ -282,6 +285,14 @@
         owner: tmachine
         group: tmachine
         mode: "0644"
+
+    - name: Use the default Python workload
+      ansible.builtin.include_tasks: test-env.yaml
+      vars:
+        test_env_name: python
+        test_env_vars:
+          OPENSHELL_TEST_PYTHON_IMAGE: openshell/e2e-python:dev
+      when: workloads | length == 0
 
     - name: Publish the installer's test variables
       ansible.builtin.include_tasks: test-env.yaml

@@ -36,7 +36,9 @@ SHA **when compiling**. The MCP suite also requires its [host runner](../suites/
    set `k3s.install = tmachineLib.k3sWorkload "sample";` on the environment
    feature. This selects the archive and sets the override. See the
    [MCP feature](../tmachine/features/mcp-conformance.nix) for extra fixtures.
-   Use the `k3s-no-python` installer if the suite needs no Python.
+   The normal `k3s` installer imports the selected workloads. It defaults to
+   Python when no feature selects a workload. Include the Python workload
+   explicitly if a feature needs it alongside another image.
 3. On first publication, a package owner must make the new GHCR package
    public if it starts private. Publication checks both architectures without
    credentials; rerun the failed job after changing visibility.

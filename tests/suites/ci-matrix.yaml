@@ -173,7 +173,7 @@ rows:
   - { suite: destructive/kubernetes-autoscaling, environment: ubuntu-k3s-autoscaling, installer: k3s-autoscaling }
   - { suite: conformance,                        environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/policy-dns-ipv6,           environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
-  - { suite: features/mcp-conformance,           environment: ubuntu-k3s-mcp-conformance,                  installer: k3s-no-python }
+  - { suite: features/mcp-conformance,           environment: ubuntu-k3s-mcp-conformance,                  installer: k3s }
   - { suite: features/keycloak-provider-refresh, environment: ubuntu-k3s-keycloak,                         installer: k3s }
   - { suite: features/oidc-auth,                 environment: ubuntu-k3s-oidc,                             installer: k3s-tls }
   - { suite: drivers/kubernetes/trace-export,    environment: ubuntu-k3s-otlp,                             installer: k3s }
