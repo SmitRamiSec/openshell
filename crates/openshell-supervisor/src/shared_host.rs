@@ -987,9 +987,7 @@ impl SharedHost {
             .backend_descriptor()
             .map_err(|error| ControlError::Invalid(error.to_string()))?;
         let egress_probe = registration
-            .runtime_descriptor
-            .resource_claims
-            .contains_key(openshell_sandbox_backend::egress_probe::EGRESS_CHECK_CLAIM)
+            .asks_for_egress_check()
             .then(|| crate::egress_policy::EgressProbe::Host(self.pool.runtime_address.ip()));
         let ca_certificate = dir.join("proxy-ca.crt");
         let ca_private_key = dir.join("proxy-ca.key");

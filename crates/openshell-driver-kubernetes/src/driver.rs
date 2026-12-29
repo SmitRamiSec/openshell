@@ -21,8 +21,8 @@ use crate::sandbox_runtime::{
     SandboxRuntimeNames, SupervisorClientTls, boundary_service, boundary_service_matches_mode,
     control_policy, egress_probe_policies, generate_proxy_ca_material, image_pull_secret_copy,
     sandbox_bootstrap_secret, sandbox_owner_reference as sandbox_runtime_sandbox_owner_reference,
-    shared_control_policy, shared_instance_secret, supervisor_bootstrap_secret, supervisor_pod,
-    workload_fence,
+    shared_control_policy, shared_egress_probe_policy, shared_instance_secret,
+    supervisor_bootstrap_secret, supervisor_pod, workload_fence,
 };
 use crate::shared_supervisor::{
     ANNOTATION_SANDBOX_RUNTIME_NODE, ANNOTATION_SUPERVISOR_SESSION, ANNOTATION_SUPERVISOR_TOPOLOGY,
@@ -4107,6 +4107,15 @@ impl KubernetesComputeDriver {
         owner: OwnerReference,
     ) -> Result<VerifiedControlPolicy, KubernetesDriverError> {
         let policies: Api<NetworkPolicy> = Api::namespaced(self.client.clone(), namespace);
+        let probe = shared_egress_probe_policy(
+            namespace,
+            names,
+            sandbox_id,
+            &target.namespace,
+            target.selector.clone(),
+            owner.clone(),
+        );
+        create_or_validate_sandbox_runtime_fence(&policies, &probe).await?;
         let expected = shared_control_policy(
             namespace,
             names,
@@ -11235,6 +11244,86 @@ mod tests {
                 .await;
             assert_eq!(result.is_err(), removed, "{result:?}");
         }
+    }
+
+    // A sandbox keeps its control policy when it restarts, also across an
+    // upgrade or a rollback of the gateway.
+    #[tokio::test]
+    async fn a_restart_adds_the_probe_policy_next_to_an_older_control_policy() {
+        const POLICIES: &str = "/apis/networking.k8s.io/v1/namespaces/openshell/networkpolicies";
+        const PROBE: &str = "/apis/networking.k8s.io/v1/namespaces/openshell/networkpolicies/os-shared-egress-probe-sandbox-1";
+        const CONTROL: &str = "/apis/networking.k8s.io/v1/namespaces/openshell/networkpolicies/os-shared-control-sandbox-1";
+        let target = SharedSupervisorTarget {
+            address: "10.0.0.9:5500".parse().unwrap(),
+            authority: "supervisor.gateway.svc".to_string(),
+            namespace: "gateway".to_string(),
+            selector: BTreeMap::from([("app".to_string(), "supervisor".to_string())]),
+        };
+        // What a gateway that predates the check wrote.
+        let older = serde_json::json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "os-shared-control-sandbox-1", "uid": "policy-uid",
+                "generation": 1, "resourceVersion": "7",
+                "labels": {
+                    LABEL_MANAGED_BY: LABEL_MANAGED_BY_VALUE,
+                    LABEL_SANDBOX_ID: "sandbox-1",
+                    "openshell.ai/component": "sandbox-shared-control-egress"
+                }
+            },
+            "spec": {
+                "podSelector": {"matchLabels": {
+                    BOUNDARY_PAIR_LABEL: "sandbox-1", BOUNDARY_ROLE_LABEL: "workload"
+                }},
+                "policyTypes": ["Egress"],
+                "egress": [{
+                    "to": [{
+                        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "gateway"}},
+                        "podSelector": {"matchLabels": {"app": "supervisor"}}
+                    }],
+                    "ports": [{"port": 5500, "protocol": "TCP"}]
+                }]
+            }
+        });
+        let probe = shared_egress_probe_policy(
+            "openshell",
+            &SandboxRuntimeNames::new("sandbox-1"),
+            "sandbox-1",
+            &target.namespace,
+            target.selector.clone(),
+            OwnerReference::default(),
+        );
+        let found = |body| kube_test_response(http::StatusCode::OK, body);
+        let (driver, steps, created) = scripted_driver(
+            KubernetesComputeConfig::default(),
+            vec![
+                (
+                    http::Method::GET,
+                    PROBE,
+                    kube_test_not_found("networkpolicies", "os-shared-egress-probe-sandbox-1"),
+                ),
+                (
+                    http::Method::POST,
+                    POLICIES,
+                    found(serde_json::to_value(&probe).unwrap()),
+                ),
+                (http::Method::GET, CONTROL, found(older.clone())),
+                (http::Method::GET, CONTROL, found(older)),
+            ],
+        );
+        let bound = driver
+            .ensure_sandbox_runtime_shared_control_policy(
+                "openshell",
+                &SandboxRuntimeNames::new("sandbox-1"),
+                "sandbox-1",
+                &target,
+                OwnerReference::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bound.uid, "policy-uid");
+        assert!(steps.lock().unwrap().is_empty());
+        assert_eq!(created.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

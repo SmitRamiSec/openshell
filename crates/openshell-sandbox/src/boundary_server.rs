@@ -2594,6 +2594,8 @@ mod linux {
         connection_shutdowns:
             Mutex<std::collections::HashMap<SandboxConnectionId, tokio::sync::watch::Sender<()>>>,
         process_runtime: tokio::runtime::Handle,
+        /// The supervisor in force has observed the workload's egress.
+        egress_observed: AtomicBool,
         state: Mutex<RuntimeState>,
         supervisor_connection: Mutex<SupervisorConnectionState>,
         /// VM-only termination flush.
@@ -2963,6 +2965,7 @@ mod linux {
                 routing_handle: uuid::Uuid::new_v4().to_string(),
                 config,
                 process_runtime,
+                egress_observed: AtomicBool::new(false),
                 state: Mutex::new(RuntimeState::AwaitingAttach),
                 supervisor_connection: Mutex::new(SupervisorConnectionState::AwaitingConfirmation),
                 filesystem_flush,
@@ -3605,11 +3608,13 @@ mod linux {
                     );
                     Response::ProcessEvents { events, lost }
                 }
-                Request::ObserveEgress { supervisor_ip } => Response::EgressObserved {
-                    observation: self.process_runtime.block_on(
+                Request::ObserveEgress { supervisor_ip } => {
+                    let observation = self.process_runtime.block_on(
                         openshell_sandbox_backend::egress_probe::observe(supervisor_ip),
-                    ),
-                },
+                    );
+                    self.egress_observed.store(true, Ordering::Release);
+                    Response::EgressObserved { observation }
+                }
                 Request::Signal { process_id, signal } => self.signal(&process_id, signal),
                 Request::Terminate { process_id } => self.terminate(&process_id),
                 Request::Resize {
@@ -3899,6 +3904,9 @@ mod linux {
                 }
             };
             drop(state);
+            if takeover {
+                self.egress_observed.store(false, Ordering::Release);
+            }
             if accepted {
                 Response::Attached {
                     snapshot: self.session_snapshot(),
@@ -4063,6 +4071,19 @@ mod linux {
             provider_env: std::collections::HashMap<String, String>,
             provider_files: std::collections::HashMap<String, String>,
         ) -> Response {
+            // A supervisor that predates the check would start the workload
+            // without it, whichever gateway assigned the sandbox there.
+            if self
+                .config
+                .resource_claims
+                .contains_key(openshell_sandbox_backend::egress_probe::EGRESS_CHECK_CLAIM)
+                && !self.egress_observed.load(Ordering::Acquire)
+            {
+                return guest_error(
+                    BoundaryErrorKind::Denied,
+                    "this sandbox starts only under a supervisor that checks workload egress",
+                );
+            }
             let Some(policy) = lock(&self.attached_policy).clone() else {
                 return guest_error(
                     BoundaryErrorKind::Invalid,
@@ -6083,6 +6104,61 @@ mod linux {
                 runtime = runtime.with_filesystem_flush(flush);
             }
             (Arc::new(runtime), token)
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_workload_that_asks_for_the_egress_check_waits_for_its_supervisor_to_observe() {
+            use openshell_sandbox_backend::egress_probe::{
+                EGRESS_CHECK_CLAIM, EGRESS_CHECK_REQUIRED,
+            };
+            for asks in [false, true] {
+                let (mut runtime, _token) = availability_test_runtime();
+                if asks {
+                    let config = &mut Arc::get_mut(&mut runtime).unwrap().config;
+                    config.resource_claims.insert(
+                        EGRESS_CHECK_CLAIM.to_string(),
+                        EGRESS_CHECK_REQUIRED.to_string(),
+                    );
+                }
+                let runtime = &runtime;
+                let send = |request| {
+                    tokio::task::block_in_place(|| {
+                        runtime.dispatch(RequestEnvelope::new(request).unwrap())
+                    })
+                };
+                // Without the refusal, the start fails later: nothing is attached.
+                let refused = || {
+                    let response = send(Request::StartAgent {
+                        sandbox_id: "availability".to_string(),
+                        spec: AgentSpecWire {
+                            program: "/bin/true".to_string(),
+                            args: Vec::new(),
+                            workdir: None,
+                            timeout_secs: 0,
+                            interactive: false,
+                            otlp_relay_active: false,
+                        },
+                        ca_cert: None,
+                        ca_bundle: None,
+                        provider_env_revision: 0,
+                        provider_env: std::collections::HashMap::new(),
+                        provider_files: std::collections::HashMap::new(),
+                    });
+                    let Response::Error { kind, message } = response else {
+                        panic!("nothing can start here: {response:?}");
+                    };
+                    kind == BoundaryErrorKind::Denied && message.contains("checks workload egress")
+                };
+                assert_eq!(refused(), asks);
+                let observed = send(Request::ObserveEgress {
+                    supervisor_ip: [127, 69, 17, 40].into(),
+                });
+                assert!(matches!(observed, Response::EgressObserved { .. }));
+                assert!(!refused());
+                // The supervisor that takes over has observed nothing itself.
+                runtime.attach(takeover_test_policy(), true);
+                assert_eq!(refused(), asks);
+            }
         }
 
         #[tokio::test]

@@ -888,6 +888,11 @@ impl SupervisorPool {
         } else {
             tokio::try_join!(self.owners(), self.live_members()).map_err(|e| e.to_string())?
         };
+        // Activation needs a member that checks egress, so do not offer others.
+        let members = members
+            .into_iter()
+            .filter(|member| member.checks_workload_egress)
+            .collect::<Vec<_>>();
         let mut runtimes = Vec::new();
         for record in records.iter().filter(|record| {
             record.payload.prepared

@@ -63,7 +63,7 @@ use openshell_supervisor_control::{
     ActivationRequest, ConnectedMember, InstanceOwner, InstancePlacement, MemberReport, MemberView,
     PlacementFuture, PlacementRequest, PoolView, PreparationRelease, PreparationRequest,
     PreparationRetirement, PreparationRevision, PreparedRuntime, PreparedRuntimeOwner,
-    SupervisorHostController,
+    SandboxInstanceRegistration, SupervisorHostController,
 };
 use prost::Message as _;
 use serde::{Deserialize, Serialize};
@@ -749,8 +749,6 @@ fn candidates<'a>(
     ordered.sort_by_cached_key(|member| {
         let member: &'a LiveMember = member;
         (
-            // An instance that moves during its launch must still be checked.
-            !member.checks_workload_egress,
             Some(member.member_id.as_str()) != same,
             load(member),
             Some(member.member_id.as_str()) != preferred,
@@ -2433,10 +2431,11 @@ impl SupervisorPool {
         // it runs but gets no new launch.
         members.retain(|member| member.checks_workload_egress);
         if members.is_empty() {
-            return Err(
-                "every attached shared supervisor predates the check of NetworkPolicy enforcement; finish upgrading the supervisors"
-                    .to_string(),
-            );
+            // A launch pinned to a node waits for that node's upgrade.
+            return Err(request.member.as_deref().map_or_else(
+                || "every attached shared supervisor predates the check of NetworkPolicy enforcement; finish upgrading the supervisors".to_string(),
+                openshell_supervisor_control::coordinator::pinned_member_refusal,
+            ));
         }
         let ring = ring_of(&members);
         let pinned = request.member.as_deref();
@@ -2714,6 +2713,7 @@ impl SupervisorPool {
             let takeovers_allowed = tokio::time::Instant::now() >= self.takeovers_from;
             let outcome = match owners.get(route) {
                 None if takeovers_allowed => {
+                    let members = self.takeover_members(&instance.payload, &members).await?;
                     self.place_unowned(route, &instance.payload, &ring, &members, &charges)
                         .await
                 }
@@ -2732,6 +2732,8 @@ impl SupervisorPool {
                     }
                     match failure {
                         Ok(Some(cause)) if takeovers_allowed => {
+                            let members =
+                                self.takeover_members(&instance.payload, &members).await?;
                             self.take_over(
                                 record,
                                 cause,
@@ -3167,6 +3169,39 @@ impl SupervisorPool {
                 unowned.entry(route.clone()).or_insert(now);
             }
         }
+    }
+
+    /// The members that an instance without a live owner may go to.
+    ///
+    /// Until its workload runs, an instance whose launch data asks for the
+    /// egress check needs a member that makes it. A running workload does not:
+    /// any member can supervise it, which a rollback of the supervisors needs.
+    async fn takeover_members<'a>(
+        &self,
+        instance: &AssignmentPayload,
+        members: &'a [LiveMember],
+    ) -> Result<std::borrow::Cow<'a, [LiveMember]>, PersistenceError> {
+        if members.iter().all(|member| member.checks_workload_egress) {
+            return Ok(members.into());
+        }
+        let runs = self
+            .store
+            .get_message::<Sandbox>(&instance.sandbox_id)
+            .await?
+            .and_then(|sandbox| sandbox.status)
+            .is_some_and(|status| status.main_process_started_time.is_some());
+        // Launch material that cannot be read is no reason to skip the check.
+        let asks = self.load_material(instance).await.map_or(true, |material| {
+            SandboxInstanceRegistration::from_launch_material(&material)
+                .map_or(true, |registration| registration.asks_for_egress_check())
+        });
+        if runs || !asks {
+            return Ok(members.into());
+        }
+        let checking = members
+            .iter()
+            .filter(|member| member.checks_workload_egress);
+        Ok(checking.cloned().collect::<Vec<_>>().into())
     }
 
     /// Place a desired instance that has no owner record, such as one whose
@@ -4201,7 +4236,7 @@ mod tests {
         }
 
         /// The launch-term owner of `route`, written directly.
-        async fn own(&self, route: &str, sandbox_id: &str, member: &str, process: &str) {
+        pub(super) async fn own(&self, route: &str, sandbox_id: &str, member: &str, process: &str) {
             self.replica("owner-writer")
                 .write_owner(
                     &OwnerPayload {
@@ -4388,6 +4423,16 @@ mod tests {
             .await
             .unwrap_err();
         assert!(refused.contains("finish upgrading"), "{refused}");
+        // The driver retries a launch pinned to a node until that node's
+        // supervisor is upgraded.
+        let pinned = pool
+            .place_launch(PlacementRequest {
+                member: Some("m1".to_string()),
+                ..launch("rt-route-0001", "sandbox-a", "generation-1")
+            })
+            .await
+            .unwrap_err();
+        assert!(openshell_supervisor_control::coordinator::is_pinned_member_refusal(&pinned));
 
         fixture.member("m2", "p2", false).await;
         for (route, sandbox) in [
@@ -7098,21 +7143,6 @@ mod tests {
             order(charges(MEMBER_CAP, MEMBER_CAP), "rt-m2-0", Some("m2")),
             ["m2"]
         );
-        // An instance that moves goes to a member that checks egress if one has
-        // room, even against its own restarted member.
-        let mut mixed = members.clone();
-        mixed[0].checks_workload_egress = false;
-        let moved = candidates(
-            &ring,
-            &mixed,
-            &sandbox,
-            "rt-m1-0",
-            &charges(1, 5),
-            Some("m1"),
-            MEMBER_CAP,
-            None,
-        );
-        assert_eq!(moved[0].member_id, "m2");
         // A pinned instance lists only its member, never the ring's choice,
         // and nothing when that member is full, leaving, or gone.
         let pinned = |charges: BTreeMap<String, BTreeSet<String>>, member: &str| {

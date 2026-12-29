@@ -375,10 +375,8 @@ pub fn egress_probe_policies(
 
 /// Per-sandbox allowance for runtime-initiated control to a shared supervisor.
 ///
-/// It selects only this pair's workload Pod and admits egress only to the
-/// shared supervisor Pods in their namespace, on the runtime port and on the
-/// port that the egress check must reach. The chart's supervisor policy admits
-/// both probe ports, so only the workload's egress can block the other one. The
+/// It selects only this pair's workload Pod and admits one egress flow, to the
+/// shared supervisor Pods in their namespace on the runtime port. The
 /// namespace fence keeps denying every other workload connection. Which
 /// sandbox instance a connection reaches is decided by its routing preface
 /// and pinned TLS identity, not by this policy.
@@ -391,6 +389,54 @@ pub fn shared_runtime_control_policy(
     supervisor_selector: BTreeMap<String, String>,
     port: u16,
 ) -> NetworkPolicy {
+    shared_supervisor_egress(
+        namespace,
+        name,
+        pair,
+        supervisor_namespace,
+        supervisor_selector,
+        &[(port, "TCP")],
+    )
+}
+
+/// Per-sandbox allowance for the egress check on a shared supervisor.
+///
+/// The chart's supervisor policy admits both probe ports in one rule. This lets
+/// the pair's workload Pod reach only the allowed one, so its own egress policy
+/// is all that can block the other. It is separate from the control allowance,
+/// which keeps its name and content when a sandbox restarts: a policy written
+/// by an older or a newer gateway must stay valid for both.
+#[must_use]
+pub fn shared_egress_probe_policy(
+    namespace: &str,
+    name: &str,
+    pair: &str,
+    supervisor_namespace: &str,
+    supervisor_selector: BTreeMap<String, String>,
+) -> NetworkPolicy {
+    shared_supervisor_egress(
+        namespace,
+        name,
+        pair,
+        supervisor_namespace,
+        supervisor_selector,
+        &[(ALLOWED_PORT, "TCP"), (ALLOWED_PORT, "UDP")],
+    )
+}
+
+fn shared_supervisor_egress(
+    namespace: &str,
+    name: &str,
+    pair: &str,
+    supervisor_namespace: &str,
+    supervisor_selector: BTreeMap<String, String>,
+    ports: &[(u16, &str)],
+) -> NetworkPolicy {
+    let ports = ports.iter().map(|(port, protocol)| NetworkPolicyPort {
+        port: Some(IntOrString::Int(i32::from(*port))),
+        protocol: Some((*protocol).to_string()),
+        ..Default::default()
+    });
     NetworkPolicy {
         metadata: ObjectMeta {
             name: Some(name.to_string()),
@@ -418,15 +464,7 @@ pub fn shared_runtime_control_policy(
                     }),
                     ..Default::default()
                 }]),
-                ports: Some(
-                    [(port, "TCP"), (ALLOWED_PORT, "TCP"), (ALLOWED_PORT, "UDP")]
-                        .map(|(port, protocol)| NetworkPolicyPort {
-                            port: Some(IntOrString::Int(i32::from(port))),
-                            protocol: Some(protocol.to_string()),
-                            ..Default::default()
-                        })
-                        .to_vec(),
-                ),
+                ports: Some(ports.collect()),
             }]),
             ..Default::default()
         }),
@@ -997,24 +1035,37 @@ mod tests {
     #[test]
     fn a_workload_reaches_a_shared_supervisor_only_on_its_control_and_allowed_probe_ports() {
         let selector = BTreeMap::from([("app".to_string(), "supervisor".to_string())]);
-        let policy =
-            shared_runtime_control_policy("sandboxes", "out", "pair", "gateway", selector, 5500);
-        let spec = policy.spec.unwrap();
-        assert_eq!(spec.policy_types, Some(vec!["Egress".to_string()]));
-        let [rule] = <[_; 1]>::try_from(spec.egress.unwrap()).expect("one rule");
-        let ports = rule.ports.unwrap().into_iter();
-        let ports = ports
-            .map(|port| (port.port.unwrap(), port.protocol.unwrap()))
-            .collect::<Vec<_>>();
-        let port = |port: u16, protocol: &str| (IntOrString::Int(port.into()), protocol.into());
-        assert_eq!(
-            ports,
-            [
-                port(5500, "TCP"),
-                port(ALLOWED_PORT, "TCP"),
-                port(ALLOWED_PORT, "UDP")
-            ]
+        let control = shared_runtime_control_policy(
+            "sandboxes",
+            "control",
+            "pair",
+            "gateway",
+            selector.clone(),
+            5500,
         );
+        let probe = shared_egress_probe_policy("sandboxes", "probe", "pair", "gateway", selector);
+        // A change to the control policy would break restarts across versions.
+        for (policy, expected) in [
+            (control, vec![(5500, "TCP")]),
+            (probe, vec![(ALLOWED_PORT, "TCP"), (ALLOWED_PORT, "UDP")]),
+        ] {
+            let spec = policy.spec.unwrap();
+            assert_eq!(
+                spec.pod_selector.unwrap().match_labels,
+                Some(pair_role_labels("pair", WORKLOAD_ROLE))
+            );
+            assert_eq!(spec.policy_types, Some(vec!["Egress".to_string()]));
+            let [rule] = <[_; 1]>::try_from(spec.egress.unwrap()).expect("one rule");
+            let ports = rule.ports.unwrap().into_iter();
+            let expected = expected
+                .into_iter()
+                .map(|(port, protocol)| (IntOrString::Int(port.into()), protocol.to_string()));
+            assert!(
+                ports
+                    .map(|port| (port.port.unwrap(), port.protocol.unwrap()))
+                    .eq(expected)
+            );
+        }
     }
 
     #[test]
