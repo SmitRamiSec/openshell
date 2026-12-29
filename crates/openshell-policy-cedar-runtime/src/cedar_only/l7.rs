@@ -224,7 +224,9 @@ impl CedarL7TunnelEngine {
         // WebSocket message carries its upgrade path, so it is routed as its
         // upgrade was. Ordinary HTTP skips WebSocket paths.
         match policy.route_request(&ctx.host, ctx.port, &request.target, request.is_websocket) {
-            RequestRoute::Unmatched { reason } => return Ok(Prepared::Denied(reason.to_string())),
+            RequestRoute::Unmatched(miss) => {
+                return Ok(Prepared::Denied(miss.reason().to_string()));
+            }
             RequestRoute::Routed { endpoint_path } => base.endpoint_path = endpoint_path,
             RequestRoute::Uninspected => {}
         }

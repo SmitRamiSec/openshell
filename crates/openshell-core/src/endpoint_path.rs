@@ -92,66 +92,72 @@ pub fn select_most_specific<'a, T: 'a>(
         .max_by_key(|endpoint| path_specificity(selector(endpoint)))
 }
 
+/// Why [`select_http_route`] selected no endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteMiss {
+    /// No endpoint path matches the request.
+    NoMatchingPath,
+    /// Only WebSocket endpoints match, and the request is ordinary HTTP.
+    WebSocketUpgradeRequired,
+}
+
+impl RouteMiss {
+    /// The deny reason reported for the request.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NoMatchingPath => "no L7 endpoint path matched request",
+            Self::WebSocketUpgradeRequired => {
+                "websocket endpoint requires a valid WebSocket upgrade request"
+            }
+        }
+    }
+}
+
 /// Ordinary HTTP skips WebSocket routes. Upgrades retain all inspectors so
 /// that a more specific HTTP route can still refuse the upgrade.
+///
+/// # Errors
+///
+/// Returns why no endpoint was selected.
 pub fn select_http_route<'a, T: 'a>(
     endpoints: impl IntoIterator<Item = &'a T>,
     path: &str,
     is_websocket: bool,
     selector: impl Fn(&T) -> &str,
     websocket_route: impl Fn(&T) -> bool,
-) -> Option<&'a T> {
-    select_most_specific(
-        endpoints
-            .into_iter()
-            .filter(|ep| is_websocket || !websocket_route(ep)),
-        path,
-        selector,
-    )
-}
-
-/// The deny reason for a request that no endpoint path matches.
-pub const NO_MATCHING_PATH: &str = "no L7 endpoint path matched request";
-
-/// The deny reason for ordinary HTTP that only WebSocket endpoints match.
-pub const WEBSOCKET_UPGRADE_REQUIRED: &str =
-    "websocket endpoint requires a valid WebSocket upgrade request";
-
-/// Explains why [`select_http_route`] selected no endpoint, given the same
-/// arguments.
-///
-/// Ordinary HTTP that would have a route as an upgrade is matched only by
-/// WebSocket endpoints. Call this only after selection fails, so that a
-/// WebSocket endpoint never hides an HTTP endpoint that matches.
-pub fn unmatched_http_route_reason<'a, T: 'a>(
-    endpoints: impl IntoIterator<Item = &'a T>,
-    path: &str,
-    is_websocket: bool,
-    selector: impl Fn(&T) -> &str,
-) -> &'static str {
-    if !is_websocket && select_most_specific(endpoints, path, selector).is_some() {
-        WEBSOCKET_UPGRADE_REQUIRED
+) -> Result<&'a T, RouteMiss> {
+    let mut skipped_match = false;
+    let eligible = endpoints.into_iter().filter(|endpoint| {
+        let eligible = is_websocket || !websocket_route(endpoint);
+        if !eligible && !skipped_match {
+            skipped_match = matches(selector(endpoint), path);
+        }
+        eligible
+    });
+    let selected = select_most_specific(eligible, path, &selector);
+    selected.ok_or(if skipped_match {
+        RouteMiss::WebSocketUpgradeRequired
     } else {
-        NO_MATCHING_PATH
-    }
+        RouteMiss::NoMatchingPath
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EndpointPathPattern, NO_MATCHING_PATH, WEBSOCKET_UPGRADE_REQUIRED, matches,
-        select_http_route, select_most_specific, unmatched_http_route_reason,
-    };
+    use super::{EndpointPathPattern, RouteMiss, matches, select_http_route, select_most_specific};
 
     #[test]
-    fn unmatched_http_names_the_websocket_endpoints_it_skipped() {
+    fn a_route_miss_names_the_websocket_endpoints_it_skipped() {
         let endpoints = [("websocket", "/ws/**"), ("rest", "/api/**")];
-        for (path, is_websocket, reason) in [
-            ("/ws/feed", false, WEBSOCKET_UPGRADE_REQUIRED),
-            ("/other", false, NO_MATCHING_PATH),
-            ("/other", true, NO_MATCHING_PATH),
+        for (path, is_websocket, expected) in [
+            ("/ws/feed", false, Err(RouteMiss::WebSocketUpgradeRequired)),
+            ("/ws/feed", true, Ok("websocket")),
+            ("/api/items", false, Ok("rest")),
+            ("/other", false, Err(RouteMiss::NoMatchingPath)),
+            ("/other", true, Err(RouteMiss::NoMatchingPath)),
         ] {
-            assert!(
+            assert_eq!(
                 select_http_route(
                     &endpoints,
                     path,
@@ -159,13 +165,27 @@ mod tests {
                     |endpoint| endpoint.1,
                     |endpoint| endpoint.0 == "websocket",
                 )
-                .is_none()
-            );
-            assert_eq!(
-                unmatched_http_route_reason(&endpoints, path, is_websocket, |endpoint| endpoint.1),
-                reason,
+                .map(|endpoint| endpoint.0),
+                expected,
                 "{path} is_websocket={is_websocket}"
             );
+        }
+    }
+
+    #[test]
+    fn a_skipped_websocket_endpoint_does_not_hide_an_http_match() {
+        for endpoints in [
+            [("websocket", "/api/ws"), ("rest", "/api/**")],
+            [("rest", "/api/**"), ("websocket", "/api/ws")],
+        ] {
+            let selected = select_http_route(
+                &endpoints,
+                "/api/ws",
+                false,
+                |endpoint| endpoint.1,
+                |endpoint| endpoint.0 == "websocket",
+            );
+            assert_eq!(selected.map(|endpoint| endpoint.0), Ok("rest"));
         }
     }
 

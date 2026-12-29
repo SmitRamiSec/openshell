@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use miette::Result;
-use openshell_core::endpoint_path::path_specificity;
+use openshell_core::endpoint_path::{RouteMiss, path_specificity};
 use openshell_core::policy_identity::deterministic_policy_hash;
 use openshell_core::proto::{NetworkPolicyRule, SandboxPolicy as ProtoSandboxPolicy};
 use openshell_ocsf::{ConfigStateChangeBuilder, SeverityId, StateId, StatusId, ocsf_emit};
@@ -348,22 +348,17 @@ impl LoadedPolicy {
     ) -> RequestRoute {
         let plan = self.route_plan(host, port);
         match plan.select(path, is_websocket) {
-            Some(route) => RequestRoute::Routed {
+            Ok(route) => RequestRoute::Routed {
                 endpoint_path: route
                     .inspection
                     .as_ref()
                     .map(|(endpoint_path, _)| endpoint_path.clone())
                     .unwrap_or_default(),
             },
-            None if plan.routes.iter().any(Route::is_inspected) => RequestRoute::Unmatched {
-                reason: openshell_core::endpoint_path::unmatched_http_route_reason(
-                    plan.routes.iter().filter(|route| route.is_inspected()),
-                    path,
-                    is_websocket,
-                    |route| &route.path,
-                ),
-            },
-            None => RequestRoute::Uninspected,
+            Err(miss) if plan.routes.iter().any(Route::is_inspected) => {
+                RequestRoute::Unmatched(miss)
+            }
+            Err(_) => RequestRoute::Uninspected,
         }
     }
 
@@ -377,6 +372,7 @@ impl LoadedPolicy {
     ) -> Option<EndpointConfig> {
         let plan = self.route_plan(host, port);
         plan.select(path, is_websocket)
+            .ok()
             .map(|route| plan.build(route))
     }
 
@@ -403,8 +399,8 @@ pub(super) enum RequestRoute {
     /// Cedar does not inspect the connection.
     Uninspected,
     /// Cedar inspects the connection, but no inspected path matches the
-    /// request, so the relay denies it before evaluation with this reason.
-    Unmatched { reason: &'static str },
+    /// request, so the relay denies it before evaluation.
+    Unmatched(RouteMiss),
     /// The request is inspected as the Cedar path `endpoint_path` declares.
     Routed { endpoint_path: String },
 }
@@ -444,7 +440,7 @@ impl Route<'_> {
 impl RoutePlan<'_> {
     /// Selects the route for a request to `path` as the relay selects a
     /// config: the most specific matching path, the last one on a tie.
-    fn select(&self, path: &str, is_websocket: bool) -> Option<&Route<'_>> {
+    fn select(&self, path: &str, is_websocket: bool) -> Result<&Route<'_>, RouteMiss> {
         openshell_core::endpoint_path::select_http_route(
             self.routes.iter().filter(|route| route.is_inspected()),
             path,

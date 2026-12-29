@@ -36,6 +36,7 @@ use http::StatusCode;
 use miette::{IntoDiagnostic, Result};
 use openshell_core::activity::{ActivitySender, try_record_activity};
 use openshell_core::denial::DenialEvent;
+use openshell_core::endpoint_path::RouteMiss;
 use openshell_core::endpoint_status::{
     EndpointObservationContext, EndpointObservationSender, EndpointResult,
 };
@@ -4524,7 +4525,7 @@ fn select_l7_config_for_request<'a>(
     configs: &'a [L7ConfigSnapshot],
     path: &str,
     is_websocket: bool,
-) -> Option<&'a L7ConfigSnapshot> {
+) -> Result<&'a L7ConfigSnapshot, RouteMiss> {
     openshell_core::endpoint_path::select_http_route(
         configs,
         path,
@@ -6458,36 +6459,34 @@ async fn handle_forward_proxy_inner(
             .await?;
             return Ok(());
         };
-        let Some(l7_config) =
-            select_l7_config_for_request(&route.configs, &redacted_path, forward_websocket_request)
-        else {
-            let reason = openshell_core::endpoint_path::unmatched_http_route_reason(
-                &route.configs,
-                &redacted_path,
-                forward_websocket_request,
-                |snapshot| &snapshot.config.path,
-            );
-            let detail = if reason == openshell_core::endpoint_path::WEBSOCKET_UPGRADE_REQUIRED {
-                reason.to_string()
-            } else {
-                format!(
-                    "{method} {host_lc}:{port}{telemetry_path} did not match an L7 endpoint path"
+        let l7_config = match select_l7_config_for_request(
+            &route.configs,
+            &redacted_path,
+            forward_websocket_request,
+        ) {
+            Ok(l7_config) => l7_config,
+            Err(miss) => {
+                let detail = match miss {
+                    RouteMiss::WebSocketUpgradeRequired => miss.reason().to_string(),
+                    RouteMiss::NoMatchingPath => format!(
+                        "{method} {host_lc}:{port}{telemetry_path} did not match an L7 endpoint path"
+                    ),
+                };
+                correlation.reject_inspection(403, HttpOutcome::Denied, None);
+                emit_activity_simple(activity_tx, true, "l7_policy");
+                respond(
+                    client,
+                    &build_json_error_response_with_request_id(
+                        403,
+                        "Forbidden",
+                        "policy_denied",
+                        &detail,
+                        receipt_id,
+                    ),
                 )
-            };
-            correlation.reject_inspection(403, HttpOutcome::Denied, None);
-            emit_activity_simple(activity_tx, true, "l7_policy");
-            respond(
-                client,
-                &build_json_error_response_with_request_id(
-                    403,
-                    "Forbidden",
-                    "policy_denied",
-                    &detail,
-                    receipt_id,
-                ),
-            )
-            .await?;
-            return Ok(());
+                .await?;
+                return Ok(());
+            }
         };
         endpoint_observer = crate::l7::EndpointObserver::begin_captured(
             l7_ctx.endpoint_observation_tx.as_ref(),
@@ -15775,10 +15774,14 @@ network_policies:
                 expected
             );
         }
-        assert!(select_l7_config_for_request(&configs[1..], "/graphql", false).is_none());
-        assert!(
+        assert_eq!(
+            select_l7_config_for_request(&configs[1..], "/graphql", false).err(),
+            Some(RouteMiss::WebSocketUpgradeRequired)
+        );
+        assert_eq!(
             crate::l7::relay::select_l7_config_for_request(&relay_configs[1..], "/graphql", false)
-                .is_none()
+                .err(),
+            Some(RouteMiss::WebSocketUpgradeRequired)
         );
     }
 

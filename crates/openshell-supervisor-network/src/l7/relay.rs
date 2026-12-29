@@ -35,6 +35,7 @@ use crate::telemetry::egress_emit;
 use futures::FutureExt;
 use miette::{IntoDiagnostic, Result, miette};
 use openshell_core::activity::{ActivitySender, try_record_activity};
+use openshell_core::endpoint_path::RouteMiss;
 use openshell_core::endpoint_status::{EndpointObservationSender, EndpointResult};
 use openshell_core::secrets::{self, SecretResolver};
 use openshell_ocsf::{
@@ -1754,41 +1755,38 @@ where
             }
         };
         let is_websocket = crate::l7::rest::request_is_websocket_upgrade(&req.raw_header);
-        let Some(config) = select_l7_config_for_request(configs, &route_target, is_websocket)
-        else {
-            let reason = openshell_core::endpoint_path::unmatched_http_route_reason(
-                configs,
-                &route_target,
-                is_websocket,
-                |config| &config.path,
-            );
-            let no_route = L7Decision::deny(reason, Vec::new());
-            correlation.reject_inspection(403, HttpOutcome::Denied, None);
-            emit_l7_request_log(
-                ctx,
-                &req.action,
-                &route_target,
-                "deny",
-                crate::l7::request_rule(&no_route, "l7")
-                    .with_policy_generation(engine.captured_generation()),
-                &no_route,
-                None,
-            );
-            crate::l7::rest::RestProvider::default()
-                .deny_with_redacted_target(
-                    &req,
-                    &ctx.policy_name,
-                    reason,
-                    client,
+        let config = match select_l7_config_for_request(configs, &route_target, is_websocket) {
+            Ok(config) => config,
+            Err(miss) => {
+                let reason = miss.reason();
+                let no_route = L7Decision::deny(reason, Vec::new());
+                correlation.reject_inspection(403, HttpOutcome::Denied, None);
+                emit_l7_request_log(
+                    ctx,
+                    &req.action,
+                    &route_target,
+                    "deny",
+                    crate::l7::request_rule(&no_route, "l7")
+                        .with_policy_generation(engine.captured_generation()),
+                    &no_route,
                     None,
-                    Some(
-                        crate::l7::rest::DenyResponseContext::from_l7_context(ctx)
-                            .with_request_id(correlation.request_id()),
-                    ),
-                )
-                .await
-                .map_err(&capture_error)?;
-            return Ok(());
+                );
+                crate::l7::rest::RestProvider::default()
+                    .deny_with_redacted_target(
+                        &req,
+                        &ctx.policy_name,
+                        reason,
+                        client,
+                        None,
+                        Some(
+                            crate::l7::rest::DenyResponseContext::from_l7_context(ctx)
+                                .with_request_id(correlation.request_id()),
+                        ),
+                    )
+                    .await
+                    .map_err(&capture_error)?;
+                return Ok(());
+            }
         };
         correlation.inspection(|timer| timer.select_inspector(config.protocol));
         let observer = EndpointObserver::begin_captured(
@@ -1956,24 +1954,6 @@ where
             jsonrpc: jsonrpc_info.clone(),
         };
         let websocket_request = request_info.is_websocket;
-        if config.protocol == L7Protocol::Websocket && !websocket_request {
-            let reason = openshell_core::endpoint_path::WEBSOCKET_UPGRADE_REQUIRED;
-            correlation.reject_inspection(403, HttpOutcome::Denied, None);
-            let deny_context = crate::l7::rest::DenyResponseContext::from_l7_context(ctx)
-                .with_request_id(correlation.request_id());
-            crate::l7::rest::RestProvider::default()
-                .deny_with_redacted_target(
-                    &req,
-                    &ctx.policy_name,
-                    reason,
-                    client,
-                    Some(&redacted_target),
-                    Some(deny_context),
-                )
-                .await
-                .map_err(&capture_error)?;
-            return Ok(());
-        }
 
         if config.protocol == L7Protocol::Rest
             && reject_ambiguous_rest_query(
@@ -2343,7 +2323,7 @@ pub(crate) fn select_l7_config_for_request<'a>(
     configs: &'a [L7EndpointConfig],
     path: &str,
     is_websocket: bool,
-) -> Option<&'a L7EndpointConfig> {
+) -> Result<&'a L7EndpointConfig, RouteMiss> {
     openshell_core::endpoint_path::select_http_route(
         configs,
         path,
@@ -2866,7 +2846,7 @@ where
         };
         let websocket_request = request_info.is_websocket;
         if config.protocol == L7Protocol::Websocket && !websocket_request {
-            let reason = openshell_core::endpoint_path::WEBSOCKET_UPGRADE_REQUIRED;
+            let reason = RouteMiss::WebSocketUpgradeRequired.reason();
             correlation.reject_inspection(403, HttpOutcome::Denied, None);
             provider
                 .deny_with_redacted_target(
