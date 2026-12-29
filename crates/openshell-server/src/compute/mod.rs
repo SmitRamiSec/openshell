@@ -27,7 +27,7 @@ use crate::sandbox_watch::SandboxWatchBus;
 #[cfg(test)]
 use crate::supervisor_owner::SUPERVISOR_INSTANCE_ANNOTATION;
 use crate::supervisor_owner::{
-    OWNER_TTL, SupervisorOwnerIndex, copy_sandbox_fence, only_sandbox_fence_changed,
+    OWNER_TTL, SupervisorOwnerIndex, copy_sandbox_fence, only_sandbox_fence_changed, serves_launch,
 };
 use crate::supervisor_session::SupervisorSessionRegistry;
 use futures::{Stream, StreamExt};
@@ -6644,29 +6644,43 @@ impl ComputeRuntime {
     }
 
     pub(crate) async fn supervisor_session_ready(&self, sandbox_id: &str) -> Result<bool, String> {
-        if self.supervisor_sessions.has_session(sandbox_id) {
+        let launch = self.launch_in_progress(sandbox_id).await?;
+        if self
+            .supervisor_sessions
+            .has_session_for_launch(sandbox_id, launch)
+        {
             return Ok(true);
         }
-        let Some(owner) = self
+        Ok(self
             .supervisor_session_owner_instance_id(sandbox_id)
             .await?
-        else {
-            return Ok(false);
-        };
-        // The owner record of a crashed replica stays fresh for a while. During
-        // a start, the sandbox still names the supervisor being replaced, and
-        // that one's record says nothing about the new launch.
+            .is_some())
+    }
+
+    /// First ownership term of the start in progress, if there is one.
+    ///
+    /// A session of an earlier term belongs to the supervisor being replaced
+    /// and must not make the new launch look connected. It can outlive that
+    /// supervisor: the owner record of a crashed replica stays fresh for a
+    /// while, and a replica that did not serve the start may still hold the
+    /// old stream.
+    async fn launch_in_progress(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<Option<openshell_core::jwt::CredentialEpoch>, String> {
         let sandbox = self
             .store
             .get_message::<Sandbox>(sandbox_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(!sandbox.is_some_and(|sandbox| {
-            sandbox.phase() == SandboxPhase::Starting as i32
-                && sandbox
-                    .status
-                    .is_some_and(|status| status.main_process_instance_id == owner)
-        }))
+        Ok(sandbox
+            .filter(|sandbox| sandbox.phase() == SandboxPhase::Starting as i32)
+            .and_then(|sandbox| sandbox.metadata)
+            .and_then(|metadata| {
+                crate::auth::sandbox_session::PersistedSandboxIdentity::read(&metadata.annotations)
+                    .ok()
+            })
+            .map(|identity| identity.auth_epoch))
     }
 
     async fn supervisor_session_owner_instance_id(
@@ -6681,9 +6695,11 @@ impl ComputeRuntime {
         else {
             return Ok(None);
         };
-        Ok(owner
-            .is_fresh(OWNER_TTL)
-            .then_some(owner.supervisor_instance_id))
+        let launch = self.launch_in_progress(sandbox_id).await?;
+        Ok(
+            (owner.is_fresh(OWNER_TTL) && serves_launch(owner.auth_epoch, launch))
+                .then_some(owner.supervisor_instance_id),
+        )
     }
 
     async fn set_supervisor_session_state(
@@ -19957,50 +19973,77 @@ mod tests {
 
     #[tokio::test]
     async fn a_starting_sandbox_is_not_ready_through_the_supervisor_it_replaces() {
-        for (owner, expected) in [
-            ("previous", SandboxPhase::Starting),
-            ("replacement", SandboxPhase::Ready),
-        ] {
-            let driver = ControlledDriver::new();
-            let mut incoming = ready_driver_sandbox("sb-1", "sandbox-a");
-            incoming.status = Some(make_driver_status(make_driver_condition(
-                "DependenciesNotReady",
-                "starting",
-            )));
-            driver.set_get_outcome(ControlledGetOutcome::Sandbox(Box::new(incoming.clone())));
-            let runtime = test_runtime(driver).await;
-            let mut sandbox = sandbox_record("sb-1", "sandbox-a", SandboxPhase::Starting);
-            let status = sandbox.status.get_or_insert_default();
-            status.main_process_instance_id = "previous".to_string();
-            // The replacement accepts its configuration before it may start.
-            status.configuration_admission =
-                Some(openshell_core::proto::SandboxConfigurationAdmission {
-                    instance_id: "replacement".to_string(),
-                    state: openshell_core::proto::ConfigurationAdmissionState::Accepted as i32,
-                    ..Default::default()
-                });
-            runtime.store.put_message(&sandbox).await.unwrap();
-            SupervisorOwnerIndex::new(runtime.store.clone(), OWNER_TTL)
-                .publish(
-                    "sb-1",
-                    "session",
-                    owner,
-                    1,
-                    "gateway-b",
-                    "http://gateway-b:8080",
-                )
-                .await
-                .unwrap();
+        use crate::auth::sandbox_session::PersistedSandboxIdentity;
+        use openshell_core::jwt::CredentialEpoch;
 
-            runtime.apply_sandbox_update(incoming).await.unwrap();
+        // The start in progress has ownership term 2.
+        for (term, expected) in [(1, SandboxPhase::Starting), (2, SandboxPhase::Ready)] {
+            for local in [false, true] {
+                let driver = ControlledDriver::new();
+                let mut incoming = ready_driver_sandbox("sb-1", "sandbox-a");
+                incoming.status = Some(make_driver_status(make_driver_condition(
+                    "DependenciesNotReady",
+                    "starting",
+                )));
+                driver.set_get_outcome(ControlledGetOutcome::Sandbox(Box::new(incoming.clone())));
+                let runtime = test_runtime(driver).await;
+                let mut sandbox = sandbox_record("sb-1", "sandbox-a", SandboxPhase::Starting);
+                let mut identity = PersistedSandboxIdentity::new().unwrap();
+                identity.auth_epoch = CredentialEpoch::new(2).unwrap();
+                identity.write(&mut sandbox.metadata.as_mut().unwrap().annotations);
+                // The replacement accepts its configuration before it may start.
+                sandbox
+                    .status
+                    .get_or_insert_default()
+                    .configuration_admission =
+                    Some(openshell_core::proto::SandboxConfigurationAdmission {
+                        instance_id: "replacement".to_string(),
+                        state: openshell_core::proto::ConfigurationAdmissionState::Accepted as i32,
+                        ..Default::default()
+                    });
+                runtime.store.put_message(&sandbox).await.unwrap();
+                let term = Some(CredentialEpoch::new(term).unwrap());
+                let (tx, _rx) = mpsc::channel(1);
+                let (shutdown, _closed) = oneshot::channel();
+                if local {
+                    runtime.supervisor_sessions.register_term(
+                        "sb-1".to_string(),
+                        "session".to_string(),
+                        term,
+                        tx,
+                        shutdown,
+                        crate::supervisor_session::SessionMode::Poll,
+                    );
+                } else {
+                    SupervisorOwnerIndex::new(runtime.store.clone(), OWNER_TTL)
+                        .publish_term(
+                            "sb-1",
+                            "session",
+                            "supervisor",
+                            1,
+                            term,
+                            "gateway-b",
+                            "http://gateway-b:8080",
+                        )
+                        .await
+                        .unwrap();
+                }
 
-            let stored = runtime
-                .store
-                .get_message::<Sandbox>("sb-1")
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(stored.phase(), expected as i32, "{owner}");
+                runtime.apply_sandbox_update(incoming).await.unwrap();
+                // A late disconnect of the old stream must not restore Ready.
+                runtime
+                    .supervisor_session_disconnected("sb-1", false)
+                    .await
+                    .unwrap();
+
+                let stored = runtime
+                    .store
+                    .get_message::<Sandbox>("sb-1")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.phase(), expected as i32, "{term:?} local: {local}");
+            }
         }
     }
 

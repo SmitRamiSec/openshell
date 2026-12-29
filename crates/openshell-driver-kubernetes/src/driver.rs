@@ -5973,6 +5973,20 @@ impl KubernetesComputeDriver {
             )
             .await;
             if desired_running && availability == SandboxRuntimeControlAvailability::Unavailable {
+                // A warm claim whose rejected configuration was repaired can
+                // end its bootstrap before the supervisor refuses the launch.
+                // No workload runs then, and a suspension would hide the
+                // reason. Read after the availability, this cannot miss it.
+                let (_, refusal) = sandbox_runtime_supervisor_generation(
+                    &self.client,
+                    namespace,
+                    &sandbox_id,
+                    &object,
+                )
+                .await;
+                if refusal.is_some() {
+                    continue;
+                }
                 warn!(
                     sandbox_id,
                     "sandbox-runtime supervisor is unavailable; suspending workload"
