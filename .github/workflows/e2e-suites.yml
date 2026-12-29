@@ -179,7 +179,7 @@ jobs:
             runner=openshell-test-runner-prebuilt
           fi
           nix build --no-link ".#${runner}" || nix build --no-link ".#${runner}"
-          bash tasks/scripts/tmachine-ci.sh build "$ENVIRONMENT"
+          bash tasks/scripts/tmachine-ci.sh build "$ENVIRONMENT.byInstaller.$INSTALLER"
           # The row in the matrix file sets the family, package, disruption,
           # test threads and test timeout. A prebuilt program replaces the
           # build, and so the package choice; a prebuilt bundle holds the whole

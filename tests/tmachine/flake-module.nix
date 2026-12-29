@@ -100,7 +100,13 @@ in
                 inherit (env) install;
               }
             ) cfg.environments;
-            installers = map (named "installer" t.installers) cfg.installers;
+            installers = map (
+              value:
+              let
+                installer = named "installer" t.installers value;
+              in
+              installer // { features = map (named "feature" t.features) (installer.features or [ ]); }
+            ) cfg.installers;
             testsuites =
               if cfg.testsuites == null then
                 builtins.attrValues t.testsuites

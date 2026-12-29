@@ -26,6 +26,7 @@ in
       image,
       layers,
       inputs ? null,
+      selection ? null,
     }:
     pkgs.runCommand name
       {
@@ -40,6 +41,7 @@ in
       ''
         mkdir "$out"
         cd "$out"
+        ${lib.optionalString (selection != null) "printf %s ${lib.escapeShellArg selection} > selection"}
         for file in rootfs.qcow2 vmlinuz initrd root-args; do
           ln -s "${image}/$file" "$file"
         done

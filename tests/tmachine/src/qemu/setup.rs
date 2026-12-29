@@ -224,6 +224,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn installer_selects_matching_boot_files_and_hook() {
+        let config: crate::config::Config = serde_saphyr::from_str(
+            r"
+environments:
+  - {name: cluster, selection: plain}
+  - {name: docker, selection: docker}
+installers:
+  - {name: none, playbooks: []}
+  - name: ha
+    playbooks: [gateway]
+    byEnvironment:
+      docker: null
+      cluster:
+        name: cluster.byInstaller.ha
+        selection: postgres
+        install: {playbooks: [fixture]}
+testsuites: []
+",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        boot_files(dir.path());
+        let path = Some(dir.path());
+        let ha = Some(config.installer("ha").unwrap());
+        let none = Some(config.installer("none").unwrap());
+        let selection = dir.path().join("selection");
+        assert!(config.resolve("cluster", ha, path).await.is_err());
+        std::fs::write(&selection, "plain").unwrap();
+        assert!(config.resolve("cluster", none, path).await.is_ok());
+        assert!(config.resolve("cluster", ha, path).await.is_err());
+        std::fs::write(&selection, "postgres").unwrap();
+        assert!(config.resolve("cluster", none, path).await.is_err());
+        let (env, _) = config.resolve("cluster", ha, path).await.unwrap();
+        assert_eq!(env.name, "cluster.byInstaller.ha");
+        assert_eq!(
+            env.install.as_ref().unwrap().playbooks,
+            [PathBuf::from("fixture")]
+        );
+        std::fs::write(selection, "docker").unwrap();
+        assert!(config.resolve("docker", ha, path).await.is_err());
+    }
+
+    #[tokio::test]
     async fn resolve_runs_the_resolver_with_the_name() {
         let env = tempfile::tempdir().unwrap();
         boot_files(env.path());

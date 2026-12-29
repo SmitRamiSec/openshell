@@ -106,6 +106,21 @@ in
       local = layers.applyFeature split targets.docker;
       cluster = layers.applyFeature split targets.k3s;
       postgres = layers.applyFeature features.postgres targets.k3s;
+      k3s = environments.ubuntu-k3s;
+      ha = k3s.byInstaller.k3s-ha;
+      hook = {
+        name = "first";
+        install.playbooks = [ "first.yaml" ];
+      };
+      combined =
+        (library.mkEnvironment {
+          name = "combined";
+          base = bases.ubuntu-k3s;
+          features = [
+            hook
+            features.postgres
+          ];
+        }).withFeatures;
       # The library alone, as another repository uses it.
       consumer = library.mkEnvironment {
         name = "consumer";
@@ -198,6 +213,33 @@ in
     in
     # Evaluate even the environments outside the CI matrix without building them.
     assert builtins.deepSeq (map (env: env.drvPath) (builtins.attrValues environments)) true;
+    # Only an installer's features affect the boot files. The same feature
+    # requested by both sides is applied once, including its install hook.
+    assert k3s.drvPath == k3s.byInstaller.none.drvPath;
+    assert k3s.drvPath == k3s.byInstaller.k3s.drvPath;
+    assert ha.drvPath != k3s.drvPath;
+    assert ha.drvPath == k3s.byInstaller.k3s-shared-supervisor-ha.drvPath;
+    assert ha.drvPath != environments.ubuntu-k3s-ipv6.byInstaller.k3s-ha.drvPath;
+    assert !(builtins.tryEval environments.ubuntu-docker-rootful.byInstaller.k3s-ha.drvPath).success;
+    assert (combined [ features.postgres ]).disk.drvPath == (combined [ ]).disk.drvPath;
+    assert
+      (combined [
+        [ hook ]
+        {
+          name = "second";
+          install.playbooks = [ "second.yaml" ];
+        }
+      ]).install.playbooks == [
+        "first.yaml"
+        "second.yaml"
+      ];
+    assert
+      !(builtins.tryEval (combined [
+        {
+          name = "first";
+          install.vars.mode = "different";
+        }
+      ])).success;
     assert (builtins.tryEval (duplicateImage "fixture" false).disk.drvPath).success;
     assert !(builtins.tryEval (duplicateImage "fixture" true).disk.drvPath).success;
     assert lib.all (path: !(builtins.tryEval (duplicateImage path false).disk.drvPath).success) [
@@ -356,7 +398,18 @@ in
           imports = [ tmachineModule ];
           perSystem.tmachine = {
             inherit environments;
-            installers = [ "binaries" ];
+            installers = [
+              "binaries"
+              {
+                name = "custom";
+                features = [
+                  "additional-ca"
+                  consumerFile
+                ];
+                playbooks = [ ];
+                inputs = { };
+              }
+            ];
             runner.runtimeEnv = guest.env;
           };
         };
@@ -386,6 +439,8 @@ in
         ).success;
     in
     assert pkgs.lib.assertMsg (!rejected) "tmachine-flake-module: otlp on Docker should fail";
+    assert envs.docker.byInstaller.custom.drvPath == envs.docker.drvPath;
+    assert envs.podman.byInstaller.custom.drvPath != envs.podman.drvPath;
     pkgs.writeText "tmachine-flake-module-check" ''
       docker: ${builtins.unsafeDiscardStringContext envs.docker.drvPath}
       podman: ${builtins.unsafeDiscardStringContext envs.podman.drvPath}

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use tmachine::config::Config;
-use tmachine::{EnvironmentDisk, install, test};
+use tmachine::{install, test};
 
 #[derive(Parser)]
 #[command(name = "tmachine")]
@@ -21,12 +21,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Print the environment's directory, from TMACHINE_RESOLVE_ENVIRONMENT.
-    Setup { environment: String },
+    Setup {
+        environment: String,
+        /// Include features required by this installer.
+        installer: Option<String>,
+    },
     Install {
         /// The environment's boot files: `rootfs.qcow2`, `vmlinuz`, `initrd`,
-        /// `root-args`, `layers.tar`, `identity` and optional `inputs.ext4`. Without it, tmachine runs the program
-        /// named by TMACHINE_RESOLVE_ENVIRONMENT with the environment's name
-        /// and uses the directory it prints.
+        /// `root-args`, `layers.tar`, `selection`, `identity` and optional `inputs.ext4`.
+        /// Defaults to the directory printed by `setup <environment> <installer>`.
         #[arg(long, value_name = "DIR")]
         environment_dir: Option<PathBuf>,
         environment: String,
@@ -54,9 +57,15 @@ async fn main() -> Result<()> {
 async fn run(cli: Cli) -> Result<()> {
     let config = Config::load(&cli.config)?;
     match cli.command {
-        Command::Setup { environment } => {
-            config.environment(&environment)?;
-            let disk = EnvironmentDisk::resolve(&environment, None).await?;
+        Command::Setup {
+            environment,
+            installer,
+        } => {
+            let installer = installer
+                .as_deref()
+                .map(|name| config.installer(name))
+                .transpose()?;
+            let (_, disk) = config.resolve(&environment, installer, None).await?;
             println!("{}", disk.path().display());
         }
         Command::Install {
@@ -64,10 +73,10 @@ async fn run(cli: Cli) -> Result<()> {
             environment,
             installer,
         } => {
-            let environment = config.environment(&environment)?;
             let installer = config.installer(&installer)?;
-            let env_disk =
-                EnvironmentDisk::resolve(&environment.name, environment_dir.as_deref()).await?;
+            let (environment, env_disk) = config
+                .resolve(&environment, Some(installer), environment_dir.as_deref())
+                .await?;
             install(&env_disk, environment, installer).await?;
         }
         Command::Test {
@@ -76,11 +85,11 @@ async fn run(cli: Cli) -> Result<()> {
             installer,
             testsuite,
         } => {
-            let environment = config.environment(&environment)?;
             let installer = config.installer(&installer)?;
             let testsuite = config.testsuite(&testsuite)?;
-            let env_disk =
-                EnvironmentDisk::resolve(&environment.name, environment_dir.as_deref()).await?;
+            let (environment, env_disk) = config
+                .resolve(&environment, Some(installer), environment_dir.as_deref())
+                .await?;
             test(&env_disk, environment, installer, testsuite).await?;
         }
     }

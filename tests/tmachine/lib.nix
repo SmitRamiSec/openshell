@@ -48,7 +48,22 @@ rec {
         runtime = base.runtime or null;
         rootless = base.rootless or false;
       };
-      applied = map (feature: applyFeature feature target) (lib.flatten features);
+      # Nested features and installers can request the same prerequisite.
+      # Compare the selected implementations, including their install hooks.
+      applied = lib.foldl' (
+        acc: declaration:
+        let
+          feature = applyFeature declaration target;
+          previous = lib.findFirst (other: other.name == feature.name) null acc;
+        in
+        if previous == null then
+          acc ++ [ feature ]
+        else if previous == feature then
+          acc
+        else
+          throw "environment ${name}: conflicting definitions of feature ${feature.name}"
+      ) [ ] (lib.flatten features);
+      selection = builtins.toJSON ([ name ] ++ map (feature: feature.name) applied);
       checkFields =
         kind: fields: item:
         let
@@ -145,11 +160,17 @@ rec {
     builtins.deepSeq [ helmOwners mergedInstall.inputs ] (
       builtins.deepSeq mergedInstall.vars (
         {
-          inherit name;
+          inherit name selection;
+          withFeatures =
+            extra:
+            mkEnvironment {
+              inherit name base install;
+              features = features ++ extra;
+            };
           disk = assemble.mkBootFiles {
             # .github/actions/setup-nix/action.yml excludes this prefix from Cachix.
             name = "tmachine-env-${name}";
-            inherit image inputs;
+            inherit image inputs selection;
             layers = base.layers ++ lib.concatMap (a: a.layers) applied;
           };
         }
@@ -165,7 +186,8 @@ rec {
   #   below), which the wrappers build on demand, so a job fetches only the
   #   environment it runs.
   # - installers, testsuites: lists of { name; playbooks; inputs; vars; }
-  #   (`vars` is optional; testsuites may set `interactive`). Playbooks are
+  #   (`vars` is optional; installers may add `features` and testsuites may
+  #   set `interactive`). Playbooks are
   #   store paths. Both maps become Ansible extra-vars: `inputs` are files,
   #   store paths or paths relative to the artifacts directory
   #   (TMACHINE_ARTIFACTS, `<repository root>/artifacts` by default), and a
@@ -183,11 +205,40 @@ rec {
       name ? "tmachine",
     }:
     let
+      lib = pkgs.lib;
+      byName = items: f: lib.listToAttrs (map (item: lib.nameValuePair item.name (f item)) items);
+      variants = byName environments (
+        env:
+        byName installers (
+          installer: if installer.features or [ ] == [ ] then env else env.withFeatures installer.features
+        )
+      );
+      # Only serialize the resolver attribute, selection and trusted hooks.
+      # A k3s installer can coexist with Docker environments in the same
+      # config. Unsupported pairs fail only when selected; building their
+      # attribute directly reports the original Nix error.
+      metadata =
+        env:
+        { inherit (env) name selection; } // lib.optionalAttrs (env ? install) { inherit (env) install; };
+      installerConfig =
+        installer:
+        removeAttrs installer [ "features" ]
+        // lib.optionalAttrs (installer.features or [ ] != [ ]) {
+          byEnvironment = lib.mapAttrs (
+            name: choices:
+            let
+              variant = builtins.tryEval choices.${installer.name};
+            in
+            if variant.success then
+              metadata variant.value // { name = "${name}.byInstaller.${installer.name}"; }
+            else
+              null
+          ) variants;
+        };
       config = (pkgs.formats.yaml { }).generate "${name}-config.yaml" {
-        # Only names and install hooks: each environment's files are built on
-        # demand, not pulled in by the config.
-        environments = map (env: removeAttrs env [ "disk" ]) environments;
-        inherit installers testsuites;
+        environments = map metadata environments;
+        installers = map installerConfig installers;
+        inherit testsuites;
       };
 
       # Prints an environment's boot files, for TMACHINE_RESOLVE_ENVIRONMENT:
@@ -255,8 +306,12 @@ rec {
       };
       # Without toolchains: for runs given `--bundle` or `--program`.
       testRunner = mkTestRunner { };
-      environments = pkgs.lib.listToAttrs (
-        map (env: pkgs.lib.nameValuePair env.name env.disk) environments
+      environments = byName environments (
+        env:
+        env.disk
+        // {
+          byInstaller = lib.mapAttrs (_: variant: variant.disk) variants.${env.name};
+        }
       );
     };
 }

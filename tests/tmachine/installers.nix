@@ -2,6 +2,7 @@
 
 {
   pkgs,
+  features,
   guestInputs,
   ansible,
   gnuTarget,
@@ -19,7 +20,8 @@ let
     openshell_supervisor_image = "images/openshell-supervisor-tmachine.tar";
   };
   # An installer that deploys OpenShell on k3s with the Helm chart
-  # (playbooks/openshell-k3s.yaml). Each `fixtures` entry names a
+  # (playbooks/openshell-k3s.yaml). `features` join the environment's
+  # layers before first boot. Each `fixtures` entry names a
   # playbook, playbooks/k3s-<fixture>.yaml, that stages something the
   # gateway depends on first. `values` are Helm values files applied in order
   # after the base values and the environment's features' values
@@ -32,6 +34,7 @@ let
   k3sInstaller =
     {
       name,
+      features ? [ ],
       fixtures ? [ ],
       values ? [ ],
       tls ? false,
@@ -42,7 +45,7 @@ let
     }:
     assert agentSandbox == null || guestInputs.agentSandboxReleases ? ${agentSandbox};
     {
-      inherit name;
+      inherit name features;
       playbooks = map (fixture: "${ansible}/playbooks/k3s-${fixture}.yaml") fixtures ++ [
         "${ansible}/playbooks/openshell-k3s.yaml"
       ];
@@ -68,6 +71,7 @@ let
     name: shared:
     k3sInstaller {
       inherit name;
+      features = [ features.app-listener-tls ];
       fixtures = [
         "service-router-pki"
         "envoy-gateway"
@@ -99,6 +103,7 @@ let
     }:
     k3sInstaller {
       inherit name;
+      features = [ features.app-listener-tls ];
       values = [
         "${ansible}/playbooks/files/k3s-values-app-listener.yaml"
       ]
@@ -143,6 +148,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-ha";
+    features = [ features.postgres ];
     values = [
       "${ansible}/playbooks/files/k3s-values-ha.yaml"
       sandboxNodeSelectorValues
@@ -151,6 +157,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-autoscaling";
+    features = [ features.postgres ];
     fixtures = [ "autoscaling" ];
     values = [
       (chartValues "values-keda.yaml")
@@ -174,6 +181,7 @@ in
   # supervisor requires gateway TLS.
   (k3sInstaller {
     name = "k3s-shared-supervisor-ha";
+    features = [ features.postgres ];
     values = [
       "${ansible}/playbooks/files/k3s-values-ha.yaml"
       (chartValues "values-supervisor-ha.yaml")
@@ -254,6 +262,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-spire-node-local";
+    features = [ features.postgres ];
     fixtures = [ "spire" ];
     values = [
       (chartValues "values-supervisor-spiffe-node-local.yaml")
@@ -264,6 +273,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-session-migration";
+    features = [ features.postgres ];
     values = [
       (chartValues "values-gateway-session-migration.yaml")
       "${ansible}/playbooks/files/k3s-values-session-migration.yaml"
@@ -278,6 +288,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-naming-upgrade-managed";
+    features = [ features.regcred ];
     values = [
       "${ansible}/playbooks/files/k3s-values-naming-upgrade.yaml"
       (chartValues "values-workspace-managed.yaml")
@@ -286,6 +297,7 @@ in
   })
   (k3sInstaller {
     name = "k3s-workspace-managed";
+    features = [ features.regcred ];
     values = [
       (chartValues "values-workspace-managed.yaml")
       (chartValues "values-credential-driver-kubernetes-secrets.yaml")
