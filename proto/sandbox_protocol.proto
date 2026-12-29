@@ -86,7 +86,9 @@ message RequestEnvelope {
     OpenMediation open_mediation = 25;
     AcceptNetwork accept_network = 26;
     ReadProcessEvents read_process_events = 27;
-    ObserveEgress observe_egress = 28;
+    ReadLogMirror read_log_mirror = 28;
+    WriteLogMirror write_log_mirror = 29;
+    ObserveEgress observe_egress = 30;
   }
 }
 message ResponseEnvelope {
@@ -109,11 +111,21 @@ message ResponseEnvelope {
     NetworkConnected network_connected = 25;
     Error error = 26;
     ProcessEvents process_events = 27;
-    EgressObserved egress_observed = 28;
+    LogMirror log_mirror = 28;
+    LogMirrorWritten log_mirror_written = 29;
+    EgressObserved egress_observed = 30;
   }
 }
 // Read-only image-policy discovery, permitted before attachment.
 message DiscoverPolicy {}
+
+// Best-effort opaque supervisor history, never authoritative inside the sandbox.
+// Both operations require the confirmed active owner. Replacement is bounded to
+// 512 KiB and bypasses the request replay ledger to avoid retaining old windows.
+message ReadLogMirror {}
+message WriteLogMirror { bytes data = 1; }
+message LogMirror { bytes data = 1; }
+message LogMirrorWritten {}
 message Attach {
   string supervisor_instance_id = 1;
   SandboxPolicy policy = 2;
