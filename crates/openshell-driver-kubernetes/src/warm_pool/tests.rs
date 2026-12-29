@@ -1324,6 +1324,96 @@ fn mark_prepared_ready(driver: &KubernetesComputeDriver, prepared: &[WarmRuntime
 }
 
 #[tokio::test]
+async fn a_shared_spare_that_predates_the_egress_check_is_not_claimed() {
+    let state = Arc::new(Mutex::new(State::default()));
+    let driver = fixture(state.clone());
+    let request = request();
+    let prepared = driver.prepare_warm_runtime(&request).await.unwrap();
+    let (api, object, record) = claim_object(&driver, &prepared.resource).await;
+    let route = prepared.registration.route.clone();
+    let mut registration = prepared.registration;
+    registration
+        .runtime_descriptor
+        .resource_claims
+        .remove(openshell_sandbox_backend::egress_probe::EGRESS_CHECK_CLAIM)
+        .unwrap();
+    let sandbox = claiming_sandbox(&request, "logical-shared");
+    let claimed = driver
+        .claim_warm_object(&sandbox, &api, &object, &record, registration)
+        .await;
+    assert!(
+        matches!(claimed, Err(KubernetesDriverError::StalePreparation)),
+        "{claimed:?}"
+    );
+    let state = state.lock().unwrap();
+    assert!(state.activated.is_empty());
+    assert!(state.retired.contains_key(&route));
+}
+
+/// A shared supervisor that refused a launch, as the driver's snapshot shows it.
+#[tokio::test]
+async fn snapshot_reports_why_a_shared_supervisor_refused_the_launch() {
+    use openshell_core::driver_utils::NetworkPolicyRefusal;
+    use openshell_supervisor_control::{
+        InstanceOwner, PoolView, SandboxInstancePhaseReport, SandboxInstanceStatusReport,
+    };
+
+    let state = Arc::new(Mutex::new(State::default()));
+    let driver = fixture(state.clone());
+    let request = request();
+    let prepared = driver.prepare_warm_runtime(&request).await.unwrap();
+    let (api, object, record) = claim_object(&driver, &prepared.resource).await;
+    let sandbox = claiming_sandbox(&request, "logical-shared");
+    let route = prepared.registration.route.clone();
+    driver
+        .claim_warm_object(&sandbox, &api, &object, &record, prepared.registration)
+        .await
+        .unwrap();
+    let (_, claimed, _) = claim_object(&driver, &prepared.resource).await;
+
+    let mut view = PoolView::default();
+    view.owners.insert(
+        route.clone(),
+        InstanceOwner {
+            member_id: "member".into(),
+            process_id: "process".into(),
+            auth_epoch: 1,
+            supervisor_instance_id: None,
+            takeover: None,
+            pinned_node: None,
+        },
+    );
+    view.desired.insert(route.clone());
+    let refused = SandboxInstanceStatusReport {
+        route: route.clone(),
+        sandbox_id: sandbox.id.clone(),
+        phase: SandboxInstancePhaseReport::Refused {
+            refusal: NetworkPolicyRefusal::NotEnforced,
+        },
+        ready: false,
+    };
+    view.reports.insert(route, refused.to_proto());
+    let shared = driver.shared_supervisor.as_ref().unwrap();
+    shared
+        .supervision()
+        .controller()
+        .update_pool(view, tokio::time::Instant::now());
+
+    let (_, snapshot) = sandbox_from_object_with_sandbox_runtime_readiness(
+        &driver.client,
+        Some(shared),
+        "openshell",
+        claimed,
+    )
+    .await
+    .unwrap();
+    let conditions = snapshot.status.unwrap().conditions;
+    let ready = conditions.iter().find(|c| c.r#type == "Ready").unwrap();
+    assert_eq!(ready.status, "False");
+    assert_eq!(ready.reason, NetworkPolicyRefusal::NotEnforced.reason());
+}
+
+#[tokio::test]
 async fn create_claims_ready_capacity_and_preserves_physical_resources() {
     let state = Arc::new(Mutex::new(State::default()));
     let mut driver = fixture(state.clone());

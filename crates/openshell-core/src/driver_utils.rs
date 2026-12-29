@@ -104,7 +104,8 @@ pub const WORKSPACE_VALIDATION_FAILED_MESSAGE: &str =
 
 /// Why a supervisor refuses to start a workload whose egress policy the
 /// network does not provably enforce.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NetworkPolicyRefusal {
     /// The workload Pod reached a port that its policy must block.
     NotEnforced,

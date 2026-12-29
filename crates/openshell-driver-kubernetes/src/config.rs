@@ -1030,25 +1030,18 @@ impl KubernetesComputeConfig {
                 {
                     return Err("dedicated supervisors reserve port 5501 for readiness; choose another sandbox_runtime.boundary_port".into());
                 }
-                let runtime = &self.sandbox_runtime;
-                let app_listener = &runtime.app_listener.common;
-                for (setting, port) in [
-                    ("sandbox_runtime.boundary_port", Some(runtime.boundary_port)),
+                self.validate_egress_probe_ports([
                     (
-                        "supervisor.app_listener.port",
-                        app_listener.enabled.then_some(app_listener.port),
+                        "sandbox_runtime.boundary_port",
+                        self.sandbox_runtime.boundary_port,
                     ),
-                    ("supervisor.metrics", runtime.supervisor_metrics_port),
-                ] {
-                    if let Some(port) = port
-                        && crate::sandbox_runtime::EGRESS_PROBE_PORTS.contains(&port)
-                    {
-                        return Err(format!(
-                            "dedicated supervisors reserve port {port} to check NetworkPolicy enforcement; choose another port for {setting}"
-                        ));
-                    }
-                }
-                Ok(())
+                    (
+                        "supervisor.metrics",
+                        self.sandbox_runtime
+                            .supervisor_metrics_port
+                            .unwrap_or_default(),
+                    ),
+                ])
             }
             Some(SupervisorTopology::Workspace) => {
                 Err("supervisor_topology=workspace is not implemented".into())
@@ -1063,6 +1056,10 @@ impl KubernetesComputeConfig {
                     format!("supervisor_topology={topology_name} requires shared_supervisor")
                 })?;
                 shared.validate()?;
+                self.validate_egress_probe_ports([(
+                    "shared_supervisor.runtime_port",
+                    shared.runtime_port,
+                )])?;
                 if shared.service_account_name.is_none() {
                     if topology == SupervisorTopology::Node {
                         return Err("supervisor_topology=node requires shared_supervisor.service_account_name; the pod-bound token for it proves each supervisor's node".into());
@@ -1087,6 +1084,27 @@ impl KubernetesComputeConfig {
                 Ok(())
             }
         }
+    }
+
+    /// Supervisors reserve two ports for the check of `NetworkPolicy`
+    /// enforcement. `listeners` names the topology's own ports; the app listener
+    /// belongs to every topology.
+    fn validate_egress_probe_ports(
+        &self,
+        listeners: impl IntoIterator<Item = (&'static str, u16)>,
+    ) -> Result<(), String> {
+        let app_listener = &self.sandbox_runtime.app_listener.common;
+        let app_listener = app_listener
+            .enabled
+            .then_some(("supervisor.app_listener.port", app_listener.port));
+        for (setting, port) in listeners.into_iter().chain(app_listener) {
+            if crate::sandbox_runtime::EGRESS_PROBE_PORTS.contains(&port) {
+                return Err(format!(
+                    "supervisors reserve port {port} to check NetworkPolicy enforcement; choose another port for {setting}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn validate_allowed_pod_annotations(&self) -> Result<(), String> {
@@ -1809,6 +1827,31 @@ mod tests {
             let mut config = KubernetesComputeConfig::default();
             set(&mut config.sandbox_runtime, 9191);
             assert_eq!(config.validate_supervisor_topology(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn shared_supervisors_reserve_the_egress_probe_ports() {
+        let config = |runtime_port| KubernetesComputeConfig {
+            supervisor_topology: Some(SupervisorTopology::Gateway),
+            shared_supervisor: Some(SharedSupervisorConfig {
+                service_name: "supervisor".into(),
+                service_namespace: "gateway".into(),
+                runtime_port,
+                token_secret_name: "supervisor-token".into(),
+                service_account_name: None,
+                require_identity_token: false,
+            }),
+            ..Default::default()
+        };
+        for port in crate::sandbox_runtime::EGRESS_PROBE_PORTS {
+            let error = config(port).validate_supervisor_topology().unwrap_err();
+            assert!(error.contains("shared_supervisor.runtime_port"), "{error}");
+            let mut config = config(5500);
+            config.sandbox_runtime.app_listener.common.enabled = true;
+            config.sandbox_runtime.app_listener.common.port = port;
+            let error = config.validate_supervisor_topology().unwrap_err();
+            assert!(error.contains("supervisor.app_listener.port"), "{error}");
         }
     }
 

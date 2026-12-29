@@ -1258,7 +1258,8 @@ impl SupervisorPool {
             else {
                 return Err("the prepared runtime has no reserved supervisor".into());
             };
-            let members = self.live_members().await.map_err(|e| e.to_string())?;
+            let mut members = self.live_members().await.map_err(|e| e.to_string())?;
+            members.retain(|member| member.checks_workload_egress);
             if owner.payload.phase != OwnerPhase::Granted
                 || !owner.payload.sandbox_id.is_empty()
                 || owner.payload.generation != assignment.generation

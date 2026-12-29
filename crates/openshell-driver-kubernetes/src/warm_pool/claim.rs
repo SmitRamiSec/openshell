@@ -4,6 +4,7 @@
 use super::*;
 use openshell_core::sandbox_generation::SandboxGenerationId;
 use openshell_sandbox_backend::boundary_protocol::SandboxRuntimeDescriptor;
+use openshell_sandbox_backend::egress_probe::EGRESS_CHECK_CLAIM;
 
 pub(super) const CLAIM: &str = "openshell.ai/warm-claim";
 const CLAIM_COMPLETE: &str = "openshell.ai/warm-claim-complete";
@@ -403,6 +404,10 @@ impl KubernetesComputeDriver {
     ) -> Result<(NetworkPolicy, NetworkPolicy), KubernetesDriverError> {
         if self.shared_supervisor.is_none() {
             Box::pin(self.ensure_egress_probe_policies(namespace)).await?;
+        } else if !descriptor.resource_claims.contains_key(EGRESS_CHECK_CLAIM) {
+            // An older gateway prepared this spare. Its supervisor would start
+            // the workload without the check.
+            return Err(KubernetesDriverError::StalePreparation);
         }
         let names = record.names();
         let policies = Api::<NetworkPolicy>::namespaced(self.client.clone(), namespace);

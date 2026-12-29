@@ -986,6 +986,11 @@ impl SharedHost {
             .runtime_descriptor
             .backend_descriptor()
             .map_err(|error| ControlError::Invalid(error.to_string()))?;
+        let egress_probe = registration
+            .runtime_descriptor
+            .resource_claims
+            .contains_key(openshell_sandbox_backend::egress_probe::EGRESS_CHECK_CLAIM)
+            .then(|| crate::egress_policy::EgressProbe::Host(self.pool.runtime_address.ip()));
         let ca_certificate = dir.join("proxy-ca.crt");
         let ca_private_key = dir.join("proxy-ca.key");
         write_private_file(
@@ -1054,7 +1059,7 @@ impl SharedHost {
                 .recovery_timeout_secs
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-            egress_probe_ip: None,
+            egress_probe,
             // The shared host has no per-instance collector endpoint yet, so
             // hosted instances do not relay agent traces.
             otlp_agent_endpoint: None,
@@ -1417,6 +1422,7 @@ async fn attach_with(
                 .app_listener
                 .as_ref()
                 .map_or(0, |listener| u32::from(listener.bound_port())),
+            checks_workload_egress: true,
             instance_id: instance_id.clone(),
             connection_epoch,
             member: Some(PoolMember {

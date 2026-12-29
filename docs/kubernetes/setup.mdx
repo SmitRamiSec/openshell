@@ -48,11 +48,10 @@ Make sure the following are in place before you install.
 
 ### NetworkPolicy enforcement
 
-A dedicated supervisor, the default, checks enforcement before it starts an
-agent. It opens ports 5504 and 5505 for the time of the check. The workload
-Pod's `NetworkPolicy` allows only 5504, so the Pod must reach 5504 and must not
-reach 5505. Otherwise the agent doesn't start, and the sandbox reports
-`Ready=False` with one of these reasons:
+The supervisor checks enforcement before it starts an agent. It listens on ports
+5504 and 5505. The workload Pod's `NetworkPolicy` allows only 5504, so the Pod
+must reach 5504 and must not reach 5505. Otherwise the agent doesn't start, and
+the sandbox reports `Ready=False` with one of these reasons:
 
 | Reason | Meaning | Fix |
 |---|---|---|
@@ -79,8 +78,10 @@ The check has limits:
   or the second family of a dual-stack cluster.
 - It shows that the CNI enforces policies, not that no other `NetworkPolicy`
   opens egress to addresses outside the cluster.
-- Shared supervisors don't run it. Their sandboxes report the condition
-  `NetworkPolicyVerified=Unknown`. Verify enforcement yourself.
+
+While you upgrade [shared supervisors](/how-it-works/gateways/configuration),
+new sandboxes start only on supervisors that run the check. Until the first one
+is ready, creating or starting a sandbox fails.
 
 #### Amazon EKS
 

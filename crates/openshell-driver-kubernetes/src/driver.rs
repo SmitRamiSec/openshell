@@ -5922,6 +5922,7 @@ impl KubernetesComputeDriver {
                 }
                 match sandbox_runtime_supervisor_generation(
                     &self.client,
+                    self.shared_supervisor.as_ref(),
                     namespace,
                     &sandbox_id,
                     &object,
@@ -5979,6 +5980,7 @@ impl KubernetesComputeDriver {
                 // reason. Read after the availability, this cannot miss it.
                 let (_, refusal) = sandbox_runtime_supervisor_generation(
                     &self.client,
+                    self.shared_supervisor.as_ref(),
                     namespace,
                     &sandbox_id,
                     &object,
@@ -8244,9 +8246,10 @@ fn workload_runtime_termination(pod: &Pod) -> Option<DriverRuntimeTermination> {
 }
 
 /// Whether the generation bound to `sandbox` still has its dedicated supervisor
-/// Pod, and why that Pod refused to start the workload, if it did.
+/// Pod, and why its supervisor refused to start the workload, if it did.
 async fn sandbox_runtime_supervisor_generation(
     client: &Client,
+    shared: Option<&SharedSupervisor>,
     namespace: &str,
     sandbox_id: &str,
     sandbox: &DynamicObject,
@@ -8257,8 +8260,10 @@ async fn sandbox_runtime_supervisor_generation(
     match supervisor_placement(sandbox) {
         Ok(SupervisorPlacement::Dedicated) => {}
         // The sandbox instance's sandbox is checked with its availability.
-        Ok(SupervisorPlacement::Shared { .. }) => {
-            return (SandboxRuntimeControlAvailability::Available, None);
+        Ok(SupervisorPlacement::Shared { route }) => {
+            let refusal =
+                shared.and_then(|shared| shared.supervision().launch_refusal(&route, sandbox_id));
+            return (SandboxRuntimeControlAvailability::Available, refusal);
         }
         Err(_) => return (SandboxRuntimeControlAvailability::Unavailable, None),
     }
@@ -8345,6 +8350,7 @@ async fn sandbox_from_object_with_sandbox_runtime_readiness(
         ));
         let supervisor_generation = Box::pin(sandbox_runtime_supervisor_generation(
             client,
+            shared,
             &object_namespace,
             &sandbox_id,
             &obj,
@@ -8403,19 +8409,6 @@ async fn sandbox_from_object_with_sandbox_runtime_readiness(
             && sandbox_runtime_bootstrap_operation(&obj) != Some("stop")
         {
             mark_sandbox_not_ready(&mut sandbox, refusal.reason(), refusal.message());
-        }
-        if matches!(
-            supervisor_placement(&obj),
-            Ok(SupervisorPlacement::Shared { .. })
-        ) && let Some(status) = sandbox.status.as_mut()
-        {
-            status.conditions.push(SandboxCondition {
-                r#type: "NetworkPolicyVerified".to_string(),
-                status: "Unknown".to_string(),
-                reason: "SharedSupervisor".to_string(),
-                message: "Shared supervisors do not check that the cluster enforces the workload's NetworkPolicy".to_string(),
-                transition_time: None,
-            });
         }
         // A terminal verdict on the workload Pod wins over the transient
         // downgrade above, so a real eviction is reported even when the
@@ -14414,43 +14407,6 @@ mod tests {
             let case = format!("{command} {exit_code} {bootstrap:?}");
             assert_eq!(ready.status, "False", "{case}");
             assert_eq!(ready.reason, reason, "{case}");
-        }
-    }
-
-    #[tokio::test]
-    async fn snapshot_says_when_nothing_checks_the_network_policy() {
-        for shared in [true, false] {
-            let supervisor =
-                || kube_test_response(http::StatusCode::OK, healthy_supervisor_pod_json());
-            let (driver, _remaining) =
-                path_matched_read_driver(eviction_readiness_steps(&supervisor, "workload-uid"));
-            let mut object = eviction_snapshot_cr_with_conditions(serde_json::json!([]));
-            if shared {
-                object.metadata.annotations.get_or_insert_default().extend([
-                    (
-                        ANNOTATION_SUPERVISOR_TOPOLOGY.to_string(),
-                        crate::shared_supervisor::GATEWAY_TOPOLOGY.to_string(),
-                    ),
-                    (
-                        ANNOTATION_SUPERVISOR_SESSION.to_string(),
-                        "rt-running-route-0001".to_string(),
-                    ),
-                ]);
-            }
-            let (_name, snapshot) = sandbox_from_object_with_sandbox_runtime_readiness(
-                &driver.client,
-                None,
-                "openshell",
-                object,
-            )
-            .await
-            .expect("snapshot");
-            let conditions = snapshot.status.expect("status").conditions;
-            let verified = conditions
-                .iter()
-                .find(|condition| condition.r#type == "NetworkPolicyVerified")
-                .map(|condition| (condition.status.as_str(), condition.reason.as_str()));
-            assert_eq!(verified, shared.then_some(("Unknown", "SharedSupervisor")));
         }
     }
 

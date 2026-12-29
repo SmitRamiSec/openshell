@@ -121,7 +121,7 @@ supervisor Pod identities. Supervisors have normal egress for gateway, DNS,
 and policy-approved upstream connections unless an operator policy restricts
 them. The cluster CNI must enforce ingress and egress `NetworkPolicy` for every
 sandbox namespace. Kubernetes accepts policy objects without confirming
-enforcement, so a dedicated supervisor checks it before each launch.
+enforcement, so the supervisor checks it before each launch.
 
 ### Egress check
 
@@ -168,9 +168,21 @@ such as a node firewall, blocks 5505 but not 5504. The driver validates both
 policies right before it releases the Pods, but it does not watch them. Whoever
 can edit them can also open workload egress after the check, which does not
 repeat.
-It covers the Pod's primary IP family and not workload ingress. Shared
-supervisors do not run it, so their sandboxes carry the condition
-`NetworkPolicyVerified=Unknown`.
+It covers the Pod's primary IP family and not workload ingress.
+
+Shared supervisors run the same check with these differences:
+
+- A host keeps both ports open, because launches of its sandboxes overlap. The
+  chart's supervisor `NetworkPolicy` admits them in the rule of the runtime port.
+- Each sandbox's `os-shared-control-<id>` policy allows port 5504 next to the
+  runtime port.
+- The driver asks for the check with the resource claim
+  `openshell.workload_egress_check`. A generation from an older gateway has
+  neither the claim nor the policy, and its launch is not checked.
+- A host says in its hello that it runs the check. The gateway places new
+  launches, and activates warm spares, only on such hosts.
+- A refused sandbox instance fails, and its status carries the reason. The host
+  keeps running.
 
 ### Control connection direction
 

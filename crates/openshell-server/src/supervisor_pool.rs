@@ -202,6 +202,9 @@ struct MemberPayload {
     /// serves its stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     node: Option<String>,
+    /// Absent in a record that an older gateway replica wrote.
+    #[serde(default)]
+    checks_workload_egress: bool,
 }
 
 /// A pool member whose record is live.
@@ -214,6 +217,9 @@ pub struct LiveMember {
     pub gateway_replica: String,
     /// The node the member's identity token proved.
     pub node: Option<String>,
+    /// The member checks workload egress before it starts a workload, so new
+    /// launches may go to it.
+    pub checks_workload_egress: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,6 +358,9 @@ struct ReportPayload {
     phase: i32,
     ready: bool,
     exit_code: i32,
+    /// `proto::NetworkPolicyRefusal` of a launch that the owner refused.
+    #[serde(default)]
+    network_policy_refusal: i32,
     /// When the reporting stream was accepted; within one term, a newer
     /// stream's report wins.
     #[serde(default)]
@@ -740,6 +749,8 @@ fn candidates<'a>(
     ordered.sort_by_cached_key(|member| {
         let member: &'a LiveMember = member;
         (
+            // An instance that moves during its launch must still be checked.
+            !member.checks_workload_egress,
             Some(member.member_id.as_str()) != same,
             load(member),
             Some(member.member_id.as_str()) != preferred,
@@ -860,6 +871,7 @@ fn reports_of_owners(
                             ready: report.ready,
                             exit_code: report.exit_code,
                             error: String::new(),
+                            network_policy_refusal: report.network_policy_refusal,
                         },
                     )
                 })
@@ -1284,6 +1296,7 @@ impl SupervisorPool {
             connected_at_ms: member.connected_at_ms,
             gateway_replica: self.replica_id.clone(),
             node: member.node.clone(),
+            checks_workload_egress: member.checks_workload_egress,
         };
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| PersistenceError::Encode(error.to_string()))?;
@@ -1458,6 +1471,7 @@ impl SupervisorPool {
                 leaving: payload.leaving,
                 gateway_replica: payload.gateway_replica,
                 node: payload.node,
+                checks_workload_egress: payload.checks_workload_egress,
             });
         }
         members.sort_by(|left, right| left.member_id.cmp(&right.member_id));
@@ -2390,7 +2404,7 @@ impl SupervisorPool {
                 "supervisor_topology = \"node\" places only instances pinned to their node's supervisor; warm pools are not supported in this topology".into(),
             );
         }
-        let members = self
+        let mut members = self
             .live_members()
             .await
             .map_err(|error| format!("read supervisor pool membership: {error}"))?;
@@ -2414,6 +2428,15 @@ impl SupervisorPool {
         );
         if members.is_empty() {
             return Err("no shared supervisor replica is attached to the gateway".to_string());
+        }
+        // During an upgrade, a member that predates the egress check keeps what
+        // it runs but gets no new launch.
+        members.retain(|member| member.checks_workload_egress);
+        if members.is_empty() {
+            return Err(
+                "every attached shared supervisor predates the check of NetworkPolicy enforcement; finish upgrading the supervisors"
+                    .to_string(),
+            );
         }
         let ring = ring_of(&members);
         let pinned = request.member.as_deref();
@@ -2985,6 +3008,7 @@ impl SupervisorPool {
                 phase: report.status.phase,
                 ready: report.status.ready,
                 exit_code: report.status.exit_code,
+                network_policy_refusal: report.status.network_policy_refusal,
                 connected_at_ms: report.connected_at_ms,
             };
             let id = report_object_id(&route, auth_epoch);
@@ -3249,6 +3273,7 @@ impl SupervisorPool {
                 leaving: payload.leaving,
                 gateway_replica: payload.gateway_replica,
                 node: payload.node,
+                checks_workload_egress: payload.checks_workload_egress,
             });
         Ok(takeover_cause(owner, member.as_ref()))
     }
@@ -3833,6 +3858,7 @@ mod tests {
             leaving: false,
             gateway_replica: "gateway".into(),
             node: None,
+            checks_workload_egress: true,
         };
         let owner = OwnerRecord {
             payload: OwnerPayload {
@@ -4076,6 +4102,17 @@ mod tests {
         }
 
         pub(super) async fn member(&self, member_id: &str, process_id: &str, leaving: bool) {
+            self.member_that(member_id, process_id, leaving, true).await;
+        }
+
+        /// A member that may predate the egress check.
+        pub(super) async fn member_that(
+            &self,
+            member_id: &str,
+            process_id: &str,
+            leaving: bool,
+            checks_workload_egress: bool,
+        ) {
             let pool = self.replica("membership-writer");
             pool.write_member(&ConnectedMember {
                 member_id: member_id.to_string(),
@@ -4089,6 +4126,7 @@ mod tests {
                 leaving,
                 connected_at_ms: now_ms(),
                 node: Some(member_id.to_string()),
+                checks_workload_egress,
             })
             .await
             .unwrap();
@@ -4333,6 +4371,34 @@ mod tests {
             refused.contains("no shared supervisor replica is attached"),
             "{refused}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_member_that_predates_the_egress_check_gets_no_launch() {
+        let fixture = Fixture::new().await;
+        fixture.member_that("m1", "p1", false, false).await;
+        let pool = fixture.replica("gw-a");
+        for sandbox in ["sandbox-a", "sandbox-b"] {
+            fixture
+                .sandbox(sandbox, "generation-1", SandboxPhase::Ready)
+                .await;
+        }
+        let refused = pool
+            .place_launch(launch("rt-route-0001", "sandbox-a", "generation-1"))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("finish upgrading"), "{refused}");
+
+        fixture.member("m2", "p2", false).await;
+        for (route, sandbox) in [
+            ("rt-route-0002", "sandbox-a"),
+            ("rt-route-0003", "sandbox-b"),
+        ] {
+            pool.place_launch(launch(route, sandbox, "generation-1"))
+                .await
+                .unwrap();
+            assert_eq!(fixture.owner(route).await.unwrap().member_id, "m2");
+        }
     }
 
     #[tokio::test]
@@ -5170,6 +5236,7 @@ mod tests {
             phase: 2,
             ready,
             exit_code: 0,
+            network_policy_refusal: 0,
             connected_at_ms: 0,
         };
         let record = |payload: ReportPayload| fixture.write_report(payload);
@@ -5213,6 +5280,7 @@ mod tests {
                 phase: 2,
                 ready: true,
                 exit_code: 0,
+                network_policy_refusal: 0,
                 connected_at_ms: 0,
             };
             fixture.write_report(report("m1", "p1", 1)).await;
@@ -5412,6 +5480,7 @@ mod tests {
                     phase: 2,
                     ready: true,
                     exit_code: 0,
+                    network_policy_refusal: 0,
                     connected_at_ms: 0,
                 })
                 .await;
@@ -5449,6 +5518,7 @@ mod tests {
                 phase: 2,
                 ready: true,
                 exit_code: 0,
+                network_policy_refusal: 0,
                 connected_at_ms: 0,
             })
             .await;
@@ -6046,6 +6116,7 @@ mod tests {
             leaving: false,
             connected_at_ms,
             node: Some(member_id.to_string()),
+            checks_workload_egress: true,
         }
     }
 
@@ -6089,6 +6160,7 @@ mod tests {
                 leaving: false,
                 connected_at_ms: 1,
                 node: None,
+                checks_workload_egress: true,
             };
             pool.write_member(&member).await.unwrap();
             // A failed initial cache read supplies None until the retry reads
@@ -6298,6 +6370,7 @@ mod tests {
                 ready,
                 exit_code: 0,
                 error: String::new(),
+                network_policy_refusal: 0,
             },
         }
     }
@@ -6483,6 +6556,7 @@ mod tests {
             phase: SandboxInstancePhase::Supervising as i32,
             ready: true,
             exit_code: 0,
+            network_policy_refusal: 0,
             connected_at_ms: now_ms(),
         };
         fixture.write_report(report.clone()).await;
@@ -6851,6 +6925,7 @@ mod tests {
                     phase: 2,
                     ready: true,
                     exit_code: 0,
+                    network_policy_refusal: 0,
                     connected_at_ms: 0,
                 })
                 .await;
@@ -6892,6 +6967,7 @@ mod tests {
                 phase: 2,
                 ready: false,
                 exit_code: 0,
+                network_policy_refusal: 0,
                 connected_at_ms: 0,
             })
             .await;
@@ -6907,6 +6983,7 @@ mod tests {
                 phase: 3,
                 ready: false,
                 exit_code: 0,
+                network_policy_refusal: 0,
                 connected_at_ms: 0,
             })
             .await;
@@ -6947,6 +7024,7 @@ mod tests {
             leaving,
             gateway_replica: String::new(),
             node: None,
+            checks_workload_egress: true,
         };
         assert_eq!(takeover_cause(&owner, None), Some("expired"));
         assert_eq!(
@@ -6972,6 +7050,7 @@ mod tests {
             leaving,
             gateway_replica: String::new(),
             node: Some(id.to_string()),
+            checks_workload_egress: true,
         }
     }
 
@@ -7019,6 +7098,21 @@ mod tests {
             order(charges(MEMBER_CAP, MEMBER_CAP), "rt-m2-0", Some("m2")),
             ["m2"]
         );
+        // An instance that moves goes to a member that checks egress if one has
+        // room, even against its own restarted member.
+        let mut mixed = members.clone();
+        mixed[0].checks_workload_egress = false;
+        let moved = candidates(
+            &ring,
+            &mixed,
+            &sandbox,
+            "rt-m1-0",
+            &charges(1, 5),
+            Some("m1"),
+            MEMBER_CAP,
+            None,
+        );
+        assert_eq!(moved[0].member_id, "m2");
         // A pinned instance lists only its member, never the ring's choice,
         // and nothing when that member is full, leaving, or gone.
         let pinned = |charges: BTreeMap<String, BTreeSet<String>>, member: &str| {

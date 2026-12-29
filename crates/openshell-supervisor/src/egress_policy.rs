@@ -24,22 +24,45 @@ use crate::ocsf_ctx;
 const GRACE: Duration = Duration::from_secs(30);
 const INTERVAL: Duration = Duration::from_millis(100);
 
+/// Where a launch finds the probe ports, and who keeps them open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgressProbe {
+    /// On this Pod IP. The launch opens them for the time of its check.
+    Launch(IpAddr),
+    /// On the Pod IP of the shared host, which keeps them open for all the
+    /// sandbox instances it runs.
+    Host(IpAddr),
+}
+
+impl EgressProbe {
+    #[must_use]
+    pub const fn supervisor_ip(self) -> IpAddr {
+        match self {
+            Self::Launch(ip) | Self::Host(ip) => ip,
+        }
+    }
+}
+
 /// The supervisor did not start the workload.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 #[error("{}", .0.message())]
 pub struct NetworkPolicyRefused(pub NetworkPolicyRefusal);
 
 /// Check that the workload's egress policy blocks a port of this supervisor.
-/// `observe` tries the ports on `pod_ip` from the workload's Pod network. They
-/// are open only during the check.
+/// `observe` tries the ports from the workload's Pod network.
 pub(crate) async fn require_enforced<F>(
-    pod_ip: IpAddr,
+    probe: EgressProbe,
     observe: impl FnMut() -> F,
 ) -> Result<(), NetworkPolicyRefused>
 where
     F: Future<Output = Result<EgressObservation, BackendError>>,
 {
-    let outcome = match EgressProbeListener::open(pod_ip).await {
+    let pod_ip = probe.supervisor_ip();
+    let opened = match probe {
+        EgressProbe::Launch(_) => EgressProbeListener::open(pod_ip).await.map(Some),
+        EgressProbe::Host(_) => Ok(None),
+    };
+    let outcome = match opened {
         Ok(_listener) => judge(observe).await,
         Err(error) => {
             warn!("Cannot open the egress probe ports on {pod_ip}: {error}");
@@ -184,7 +207,10 @@ mod tests {
         // No other test uses this loopback address.
         let pod_ip = IpAddr::from([127, 69, 17, 30]);
         let _taken = tokio::net::UdpSocket::bind((pod_ip, 5505)).await.unwrap();
-        let outcome = require_enforced(pod_ip, || async { Ok(both(Refused)) }).await;
-        assert_eq!(outcome.unwrap_err().0, NetworkPolicyRefusal::Unverified);
+        let launch = |probe| require_enforced(probe, || async { Ok(both(Refused)) });
+        let refused = launch(EgressProbe::Launch(pod_ip)).await.unwrap_err();
+        assert_eq!(refused.0, NetworkPolicyRefusal::Unverified);
+        // A shared host opened its ports itself.
+        assert!(launch(EgressProbe::Host(pod_ip)).await.is_ok());
     }
 }

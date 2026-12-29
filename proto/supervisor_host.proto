@@ -93,6 +93,10 @@ message HostHello {
   // across reconnects. A different process or port needs fresh confirmation;
   // assignment delivery does not depend on confirmation.
   uint32 app_listener_port = 5;
+  // The host checks that the workload's egress policy is enforced before it
+  // starts a workload. The gateway places new launches only on such hosts, so
+  // a host that predates the check only keeps what it already runs.
+  bool checks_workload_egress = 6;
 }
 
 // One member of a supervisor pool.
@@ -276,6 +280,17 @@ message SandboxInstanceStatus {
   int32 exit_code = 5;
   // Sanitized failure; meaningful only for FAILED.
   string error = 6;
+  // Set for FAILED when the host did not start the workload because it saw no
+  // proof that the workload's egress policy is enforced.
+  NetworkPolicyRefusal network_policy_refusal = 7;
+}
+
+enum NetworkPolicyRefusal {
+  NETWORK_POLICY_REFUSAL_UNSPECIFIED = 0;
+  // The workload Pod reached a port that its policy must block.
+  NETWORK_POLICY_REFUSAL_NOT_ENFORCED = 1;
+  // The check gave no clear answer.
+  NETWORK_POLICY_REFUSAL_UNVERIFIED = 2;
 }
 
 message HostHeartbeat {}

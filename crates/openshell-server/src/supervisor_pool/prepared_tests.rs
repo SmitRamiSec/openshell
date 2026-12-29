@@ -121,6 +121,17 @@ async fn setup() -> (Fixture, Arc<SupervisorPool>, PreparationRequest) {
     (fixture, pool, prepared)
 }
 
+#[tokio::test]
+async fn a_spare_on_a_member_that_predates_the_egress_check_is_not_activated() {
+    let (fixture, pool, prepared) = setup().await;
+    fixture.member_that("m1", "p1", false, false).await;
+    let error = pool
+        .activate_runtime(activation(&prepared, "sandbox-a"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("no longer available"), "{error}");
+}
+
 async fn inventory(pool: &SupervisorPool, prepared: &PreparationRequest) -> PreparedRuntime {
     let mut runtimes = pool
         .prepared_runtimes("default", vec![prepared.registration.route.clone()])
