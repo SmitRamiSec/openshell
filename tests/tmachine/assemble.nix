@@ -20,13 +20,26 @@ let
 in
 {
   inherit archive;
+  # The package builder below still needs a bootable disk inside Nix.
+  # Ordinary sessions assemble the selected pieces in a temporary directory.
+  launch = pkgs.writeShellApplication {
+    name = "tmachine-assemble";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.e2fsprogs
+      pkgs.libarchive
+      pkgs.python3
+    ];
+    text = ''
+      exec python3 ${./scripts/assemble.py} ${./scripts/finish-layers.py} "$@"
+    '';
+  };
   mkBootFiles =
     {
       name,
       image,
       layers,
       inputs ? null,
-      selection ? null,
     }:
     pkgs.runCommand name
       {
@@ -41,7 +54,6 @@ in
       ''
         mkdir "$out"
         cd "$out"
-        ${lib.optionalString (selection != null) "printf %s ${lib.escapeShellArg selection} > selection"}
         for file in rootfs.qcow2 vmlinuz initrd root-args; do
           ln -s "${image}/$file" "$file"
         done

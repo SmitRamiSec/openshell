@@ -18,27 +18,26 @@ A test VM uses a read-only distro disk and up to two writable qcow2 overlays:
 - **Pinned inputs.** Everything is pinned by hash. `guest-inputs.nix` holds what core's boot and k3s layers use (`cargo-nextest`, k3s and its images, Helm, the Agent Sandbox, OpenBao and SPIRE fixtures); the Docker debs and Fedora RPMs are in `packages.nix`, and each feature's images are in its own file.
 - **File layers (`layers.nix`, `boot.nix`, `runtimes/`, `features/`).** Small `.tar.zst` archives of files written by `scripts/build-layer.py`: one boot layer per distro, one per container runtime's configuration (Docker, k3s, rootful or rootless Podman), and one per feature (Keycloak, OTLP, ...). Every file layer adds a `tmpfiles.d` rule so Fedora relabels its files for SELinux at boot, and each runtime layer writes `/etc/ansible/facts.d/tmachine.fact` naming the container runtime and its socket for the installers.
 - **Package-manager layers (`mkPackageLayer` in `packages.nix`).** Pinned packages installed by the distro's own package manager, so their scripts run and the package database lists them: `ubuntuDocker` (Docker's debs) and `fedora` (`git-core`). A Nix build (`run-in-vm.nix`, shared with base extraction) boots the base and boot layers in QEMU; a oneshot unit (`scripts/package-layer.sh`) chroots into an overlay of the root, runs `dpkg -i` or `rpm -U` offline (with `policy-rc.d` on Ubuntu, so services don't start), and saves the overlay's upper directory, the files the install wrote, as the layer. Package databases don't stack, so an environment has at most one, directly after its boot layers. The build fails if the install deletes a file from below, which layers can't express. It reruns only when the base or the packages change.
-- **Inputs disks.** Large container images (k3s airgap images, Keycloak, OTLP) ship on a small read-only ext4 disk rather than in the root filesystem: each environment gets one built from its base's images and its layers' `images`. QEMU attaches it as `/dev/vdb`, and `tmachine-inputs.service` mounts it at `/mnt/tmachine-inputs` (bind-mounting `k3s-airgap-images/` where k3s imports images at startup). Inputs disks and the images on them aren't pushed to Cachix: each image is pinned by digest and pulled from its registry, and the disk is built from them in about 13 s, where storing it would add up to a gigabyte to the cache whenever any image changes.
+- **Container images.** Nix fetches pinned images and compresses each requested archive independently. These outputs stay in the local Nix store. Adding PostgreSQL reuses the existing k3s archives.
 
 ### 2. Compose the boot files
 
-An environment is a base plus a list of layers, such as `ubuntu-k3s-keycloak`. The plain `ubuntu` and `fedora` environments are the stock distro and the boot layers only, with no runtime or other packages, for testing that installing OpenShell's packages pulls in their dependencies (the stock Fedora image ships Podman). `config.nix` makes each one a derivation, `tmachine-envs.<name>`, which:
+`tmachine-envs.<name>` produces `environment.json`, which references the distro, ordered layers and image archives in the Nix store. Plain `ubuntu` and `fedora` select only the distro and boot layers. An installer can add features to a compatible environment. Nix validates the combination and exposes the additions and merged install hooks in `tmachine-envs.<name>.installers.<installer>`. IPv4 and IPv6 HA share the same PostgreSQL additions.
 
-1. links the cached distro disk, kernel, initrd, root arguments and optional inputs disk;
-2. combines the selected file layers in order into `layers.tar` using `bsdtar`, then adds missing directories and SELinux relabel rules;
-3. records SHA-256 digests of these files in `identity`, reusing the distro digests.
+At launch, `scripts/assemble.py` prepares a temporary directory on the host:
 
-An installer can add features to any compatible environment. `tmachine-envs.<name>.byInstaller.<installer>` builds the combined boot files. Installers that add the same features share a derivation. An installer with no features, including `none`, uses the plain environment.
+1. Verify the environment manifest against the configured fingerprint and link the distro disk, kernel, initrd and root arguments.
+2. Combine environment and installer layers in order into `layers.tar`, then add missing directories and SELinux relabel rules.
+3. Pack any selected images into `inputs.ext4`. QEMU attaches it read-only as `/dev/vdb`. `tmachine-inputs.service` mounts it at `/mnt/tmachine-inputs` and bind-mounts `k3s-airgap-images/` where k3s imports images.
+4. Record the distro digests, archive digest and a digest of the image paths and contents in `identity`.
 
-`--environment-dir` requires the same files and manifest, including the `selection` file that identifies the environment and ordered features. Rebuild older directories with `tmachine setup <environment> <installer>`. Only `inputs.ext4` is optional, and it must be present when listed. Outside `/nix/store`, tmachine also hashes the files themselves before reusing an install disk. Keep the directory stable while a VM uses it.
-
-The derivation doesn't depend on tmachine itself, so editing tmachine doesn't rebuild disks or invalidate install disks. Building it fetches only that environment's base and layers, and its inputs disk's images. The combined archive stays local. Changing a feature never rebuilds the distro disk.
+The install and session VMs share these files. Each invocation assembles fresh media, even when it reuses a cached installation.
 
 ### 3. Running an environment
 
 `nix run .#tmachine -- test <environment> <installer> <testsuite>`:
 
-1. **Setup.** tmachine uses `--environment-dir` or calls `TMACHINE_RESOLVE_ENVIRONMENT` with the selected flake attribute relative to `tmachine-envs`. The wrappers build that attribute on demand. `nix run .#tmachine -- setup <environment> [installer]` prints the directory. Omit the installer for the plain environment.
+1. **Setup.** `nix run .#tmachine -- setup <environment>` prints the environment manifest directory. Pass it as `--environment-dir` or let the wrapper resolve it on demand. Rebuild older directories with `setup`. Installers with features also need `TMACHINE_RESOLVE_ENVIRONMENT`, set by the wrapper.
 2. **Install.** Boot a writable overlay of the distro disk. Before systemd starts, `scripts/layer-init.sh` verifies the read-only archive against the digest on the kernel command line, extracts it with numeric owners and xattrs, and writes the digest to `/etc/tmachine-layers`. The host checks that marker over SSH before accepting `tmachine-ready.target`. Ansible installs OpenShell, then tmachine powers off and caches the overlay by environment identity, backing path, playbooks, inputs and variables.
 3. **Session.** Boot a disposable overlay of the install disk without attaching the archive. With installer `none`, the session boots directly over the distro disk and applies the archive itself. After the marker and readiness checks, run the testsuite or open a shell.
 
@@ -61,7 +60,9 @@ After SSH comes up, tmachine runs `sudo systemctl start tmachine-ready.target` (
 
 ### 5. CI
 
-When CI has a Cachix write token, `Build tmachine` compiles `tmachine` and `openshell-test-runner-prebuilt` (the runner without the Rust toolchains) once and pushes them to Cachix. Otherwise jobs build missing tools themselves. Each matrix job then runs `nix build .#openshell-test-runner-prebuilt`, `nix build .#tmachine-envs.<environment>.byInstaller.<installer>` and `openshell-test-runner run --bundle ...`. `setup-nix` pushes everything a job builds to Cachix except the `tmachine-env-` directories, the package-manager layers' builder disks, and container images, the k3s airgap bundle and the inputs disks built from them. Boot smoke rows (`tmachine-boot-smoke` in `branch-e2e.yml`) boot each base the k3s rows don't use (`ubuntu`, `fedora`, `ubuntu-docker-rootful`, `fedora-podman-rootful`, `fedora-podman-rootless`) with installer `none` and the `boot` testsuite, which checks readiness and, on Fedora, SELinux again. Building them pushes their distro bases and package-manager layers to Cachix for `ai-openshell/desktop`, which reads the cache without a token. tmachine uses nixpkgs' headless `qemu_test`, about half the download of the default QEMU.
+When CI has a Cachix write token, `Build tmachine` compiles `tmachine` and `openshell-test-runner-prebuilt` once and pushes them to Cachix. Otherwise jobs build missing tools themselves. Each matrix job runs the checked-out revision's `tmachine-ci.sh build <environment>` with `INSTALLER` set to prepare both manifests before running the bundle. The cache filter excludes package builder disks, container images and the k3s airgap bundle.
+
+Boot smoke rows in `branch-e2e.yml` boot `ubuntu`, `fedora`, `ubuntu-docker-rootful`, `fedora-podman-rootful` and `fedora-podman-rootless` with installer `none` and the `boot` testsuite. This checks readiness and Fedora SELinux and populates Cachix for `ai-openshell/desktop`.
 
 ## Design notes
 
@@ -77,8 +78,8 @@ Every input is pinned by hash and every build runs offline, so the same commit a
 | Piece | Byte-identical on rebuild? |
 |---|---|
 | Fetched inputs (cloud images, debs, RPMs, container images, binaries) | Yes: fixed-output derivations, checked against their pinned hash |
-| File layers (`build-layer.py`) | Yes, except layers that generate keys at build time (the additional-CA feature's CA) |
-| Inputs disks | Yes: fixed ext4 UUID, hash seed and time |
+| File layers (`build-layer.py`) | Yes, except layers that generate keys at build time (`additional-ca` and `app-listener-tls`) |
+| Inputs disks | No: ext4 inode times can vary. The install cache uses the sorted paths and file contents. |
 | Distro bases (`images.nix`) | No: the initial cloud boot writes timestamps and machine-specific state |
 | Package-manager layers (`packages.nix`) | No: the package databases record install times, and the layer tar records the build's file times |
 
@@ -94,7 +95,7 @@ Nothing relies on byte-identical outputs: an environment records a digest of its
 | `guest-inputs.nix` | Pinned guest artifacts for core's boot and k3s layers (`cargo-nextest`, `k3s`, `helm`, fixture charts and container images) |
 | `packages.nix` | `mkPackageLayer`, and the Docker and Fedora package-manager layers with their pinned packages |
 | `run-in-vm.nix` | Runs a VM inside a Nix build and collects its output (base extraction, package-manager layers) |
-| `layers.nix` | File-layer primitives (`mkLayer`, `unit`, `gatewayOverrideFile`, `testEnvFile`, `homeDirs`, `containerFile`), inputs disks (`mkInputsDisk`), and the wiring of the files below |
+| `layers.nix` | File-layer primitives (`mkLayer`, `unit`, `gatewayOverrideFile`, `testEnvFile`, `homeDirs`, `containerFile`) and per-image compression (`inputFile`) |
 | `boot.nix` | Shared boot configuration combined with Ubuntu or Fedora settings, including `tmachine-ready.target` and the inputs disk mount |
 | `runtimes/` | One file per container runtime: its base layer (`baseDocker`, `basePodmanRootful`/`basePodmanRootless`, `baseK3s`), and Podman's Quadlet fixture helper and k3s's images; `k3s-fixture.nix` renders a k3s implementation's `kubernetes` block |
 | `apply-feature.nix` | `applyFeature`: validates a feature's fields and turns it into layers and images for a base's runtime |
@@ -104,7 +105,7 @@ Nothing relies on byte-identical outputs: an environment records a digest of its
 | `config.nix` | Core's use of the library: bases, k3s feature environments, testsuites, and core's `tmachine` / `openshell-test-runner` wrappers |
 | `installers.nix` | Core's installers: `none`, `binaries`, and the `k3s*` variants (`k3sInstaller`) |
 | `checks.nix` | The `tmachine-layers` and `tmachine-flake-module` flake checks |
-| `assemble.nix` | Packages the selected layers with links to the distro and inputs disks |
+| `assemble.nix` | Wraps `scripts/assemble.py` for launch and builds boot files for the package-builder VM |
 | `artifacts.nix` | `nix run .#build-artifacts`: builds the installers' inputs into `artifacts/` |
 | `scripts/` | `build-layer.py` (PAX tar layer builder), `finish-layers.py` (missing parents and relabel rules), `layer-init.sh` (first-boot extraction), `package-layer.sh` and `check-no-deletions.py` (package-manager layers) |
 | `fixtures/` | Guest helper script (`operator-client-cert.sh`) |

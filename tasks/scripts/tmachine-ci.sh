@@ -25,9 +25,13 @@ case "$1" in
     # Registries throttle concurrent pulls. Retry preparation only, never tests.
     environment=$2
     shift 2
+    parts=(".#tmachine-envs.${environment}")
+    if [[ -n "${INSTALLER:-}" ]]; then
+      parts+=(".#tmachine-envs.${environment}.installers.${INSTALLER}")
+    fi
     for delay in 0 30 60 90; do
       sleep "$delay"
-      if nix build --no-link "$@" ".#tmachine-envs.${environment}"; then exit 0; fi
+      if nix build --no-link "$@" "${parts[@]}"; then exit 0; fi
     done
     exit 1
     ;;

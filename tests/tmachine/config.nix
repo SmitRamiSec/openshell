@@ -71,7 +71,7 @@ let
       tmachine
       testRunnerUnwrapped
       ;
-    inherit (layers) mkInputsDisk applyFeature;
+    inherit (layers) inputFile applyFeature;
   };
   inherit (library) ansible mkEnvironment mkTmachine;
 

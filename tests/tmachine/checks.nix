@@ -107,7 +107,7 @@ in
       cluster = layers.applyFeature split targets.k3s;
       postgres = layers.applyFeature features.postgres targets.k3s;
       k3s = environments.ubuntu-k3s;
-      ha = k3s.byInstaller.k3s-ha;
+      ha = k3s.installers.k3s-ha;
       hook = {
         name = "first";
         install.playbooks = [ "first.yaml" ];
@@ -213,14 +213,13 @@ in
     in
     # Evaluate even the environments outside the CI matrix without building them.
     assert builtins.deepSeq (map (env: env.drvPath) (builtins.attrValues environments)) true;
-    # Only an installer's features affect the boot files. The same feature
-    # requested by both sides is applied once, including its install hook.
-    assert k3s.drvPath == k3s.byInstaller.none.drvPath;
-    assert k3s.drvPath == k3s.byInstaller.k3s.drvPath;
-    assert ha.drvPath != k3s.drvPath;
-    assert ha.drvPath == k3s.byInstaller.k3s-shared-supervisor-ha.drvPath;
-    assert ha.drvPath != environments.ubuntu-k3s-ipv6.byInstaller.k3s-ha.drvPath;
-    assert !(builtins.tryEval environments.ubuntu-docker-rootful.byInstaller.k3s-ha.drvPath).success;
+    # PostgreSQL is one independent output even with different base layers.
+    assert k3s.installers.none.drvPath == k3s.installers.k3s.drvPath;
+    assert ha.drvPath != k3s.installers.none.drvPath;
+    assert ha.drvPath == k3s.installers.k3s-shared-supervisor-ha.drvPath;
+    assert ha.drvPath == environments.ubuntu-k3s-ipv6.installers.k3s-ha.drvPath;
+    assert ha.drvPath == environments.ubuntu-k3s-autoscaling.installers.k3s-autoscaling.drvPath;
+    assert !(builtins.tryEval environments.ubuntu-docker-rootful.installers.k3s-ha.drvPath).success;
     assert (combined [ features.postgres ]).disk.drvPath == (combined [ ]).disk.drvPath;
     assert
       (combined [
@@ -381,6 +380,22 @@ in
         rules=etc/tmpfiles.d/90-tmachine-layers.conf
         grep -q '^z /opt ' "$rules"
         if grep -q '^z /opt/override ' "$rules"; then exit 1; fi
+        # Exercise the launch helper without a distro build or VM. The
+        # installer contributes one file layer and one image.
+        mkdir base extra first second wrong
+        touch identity
+        echo '{"image":"'"$PWD"'","layers":["${private}"],"inputs":{}}' > base/environment.json
+        echo '{"layers":["${child}"],"inputs":{"images/test":"${./checks.nix}"}}' > extra/installer.json
+        fingerprint=$(sha256sum base/environment.json | cut -d' ' -f1)
+        for dir in first second; do
+          (cd "$dir" && ${assemble.launch}/bin/tmachine-assemble ../base "$fingerprint" ../extra)
+          test -s "$dir/inputs.ext4"
+          tar -xOf "$dir/layers.tar" opt/private/added | grep -Fx ok
+        done
+        cmp first/identity second/identity
+        echo ' ' >> base/environment.json
+        if (cd wrong && ${assemble.launch}/bin/tmachine-assemble ../base "$fingerprint" ../extra); then exit 1; fi
+        test ! -e wrong/layers.tar
         echo "consumer environment: ${builtins.unsafeDiscardStringContext consumer.disk.drvPath}" > "$out"
         echo "k3s consumer environment: ${builtins.unsafeDiscardStringContext k3sConsumer.disk.drvPath}" >> "$out"
       '';
@@ -439,8 +454,8 @@ in
         ).success;
     in
     assert pkgs.lib.assertMsg (!rejected) "tmachine-flake-module: otlp on Docker should fail";
-    assert envs.docker.byInstaller.custom.drvPath == envs.docker.drvPath;
-    assert envs.podman.byInstaller.custom.drvPath != envs.podman.drvPath;
+    assert envs.docker.installers.custom.drvPath == envs.docker.installers.binaries.drvPath;
+    assert envs.podman.installers.custom.drvPath != envs.podman.installers.binaries.drvPath;
     pkgs.writeText "tmachine-flake-module-check" ''
       docker: ${builtins.unsafeDiscardStringContext envs.docker.drvPath}
       podman: ${builtins.unsafeDiscardStringContext envs.podman.drvPath}

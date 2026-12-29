@@ -9,7 +9,7 @@
   qemu,
   images,
   assemble,
-  mkInputsDisk,
+  inputFile,
   applyFeature,
   tmachine,
   testRunnerUnwrapped,
@@ -32,8 +32,8 @@ rec {
   # - install: an optional hook ({ playbooks; inputs; vars; }) run when
   #   OpenShell is installed, merged with the features' hooks.
   #
-  # `disk` links the distro disk, kernel, initrd and optional image inputs
-  # alongside the ordered files to extract on first boot.
+  # `disk` is the environment manifest. Nix retains its store references;
+  # the launcher packs them into boot media when they're needed.
   mkEnvironment =
     {
       name,
@@ -63,7 +63,6 @@ rec {
         else
           throw "environment ${name}: conflicting definitions of feature ${feature.name}"
       ) [ ] (lib.flatten features);
-      selection = builtins.toJSON ([ name ] ++ map (feature: feature.name) applied);
       checkFields =
         kind: fields: item:
         let
@@ -126,7 +125,11 @@ rec {
         else
           throw "environment ${name}: two features put different files at ${entry.path} on the inputs disk"
       ) [ ] (base.images or [ ] ++ lib.concatMap (a: a.images or [ ]) applied);
-      inputs = if imageList == [ ] then null else mkInputsDisk imageList;
+      parts = {
+        layers = base.layers ++ lib.concatMap (a: a.layers) applied;
+        inputs = lib.listToAttrs (map (entry: lib.nameValuePair entry.path (inputFile entry)) imageList);
+      };
+      manifest = builtins.toJSON (parts // { inherit image; });
       checkHook = checkFields "install" [
         "playbooks"
         "inputs"
@@ -160,18 +163,19 @@ rec {
     builtins.deepSeq [ helmOwners mergedInstall.inputs ] (
       builtins.deepSeq mergedInstall.vars (
         {
-          inherit name selection;
+          inherit name parts;
+          fingerprint = builtins.hashString "sha256" (builtins.unsafeDiscardStringContext manifest);
           withFeatures =
             extra:
             mkEnvironment {
               inherit name base install;
               features = features ++ extra;
             };
-          disk = assemble.mkBootFiles {
-            # .github/actions/setup-nix/action.yml excludes this prefix from Cachix.
+          # Keep manifests referencing local image archives out of Cachix.
+          disk = pkgs.writeTextFile {
             name = "tmachine-env-${name}";
-            inherit image inputs selection;
-            layers = base.layers ++ lib.concatMap (a: a.layers) applied;
+            destination = "/environment.json";
+            text = manifest;
           };
         }
         // lib.optionalAttrs (hooks != [ ]) { install = mergedInstall; }
@@ -207,44 +211,38 @@ rec {
     let
       lib = pkgs.lib;
       byName = items: f: lib.listToAttrs (map (item: lib.nameValuePair item.name (f item)) items);
-      variants = byName environments (
-        env:
-        byName installers (
-          installer: if installer.features or [ ] == [ ] then env else env.withFeatures installer.features
-        )
-      );
-      # Only serialize the resolver attribute, selection and trusted hooks.
-      # A k3s installer can coexist with Docker environments in the same
-      # config. Unsupported pairs fail only when selected; building their
-      # attribute directly reports the original Nix error.
-      metadata =
-        env:
-        { inherit (env) name selection; } // lib.optionalAttrs (env ? install) { inherit (env) install; };
-      installerConfig =
-        installer:
-        removeAttrs installer [ "features" ]
-        // lib.optionalAttrs (installer.features or [ ] != [ ]) {
-          byEnvironment = lib.mapAttrs (
-            name: choices:
-            let
-              variant = builtins.tryEval choices.${installer.name};
-            in
-            if variant.success then
-              metadata variant.value // { name = "${name}.byInstaller.${installer.name}"; }
-            else
-              null
-          ) variants;
+      # Validate the selected features together, but only retain the added
+      # pieces. For example, IPv4 and IPv6 HA share one PostgreSQL output.
+      additions =
+        env: installer:
+        let
+          combined = env.withFeatures (installer.features or [ ]);
+        in
+        pkgs.writeTextFile {
+          name = "tmachine-env-additions";
+          destination = "/installer.json";
+          text = builtins.toJSON {
+            layers = lib.drop (builtins.length env.parts.layers) combined.parts.layers;
+            inputs = removeAttrs combined.parts.inputs (builtins.attrNames env.parts.inputs);
+            install = combined.install or null;
+          };
         };
       config = (pkgs.formats.yaml { }).generate "${name}-config.yaml" {
-        environments = map metadata environments;
-        installers = map installerConfig installers;
+        environments = map (env: {
+          inherit (env) name fingerprint;
+          install = env.install or null;
+        }) environments;
+        installers = map (
+          installer:
+          removeAttrs installer [ "features" ]
+          // {
+            hasFeatures = installer.features or [ ] != [ ];
+          }
+        ) installers;
         inherit testsuites;
       };
 
-      # Prints an environment's boot files, for TMACHINE_RESOLVE_ENVIRONMENT:
-      # it builds `${envsAttr}.<environment>` from the checkout's flake.
-      # tmachine runs it when it isn't given --environment-dir; the binary
-      # makes no git or Nix calls itself.
+      # Resolve an environment manifest or installer additions on demand.
       resolveEnvironment = pkgs.writeShellApplication {
         name = "${name}-resolve-environment";
         runtimeInputs = [ pkgs.git ];
@@ -259,6 +257,7 @@ rec {
         ANSIBLE_CONFIG = "${ansible}/ansible.cfg";
         TMACHINE_CONFIG = "${config}";
         TMACHINE_RESOLVE_ENVIRONMENT = "${resolveEnvironment}/bin/${name}-resolve-environment";
+        TMACHINE_ASSEMBLE = "${assemble.launch}/bin/tmachine-assemble";
       };
       # Inputs default to the checkout's artifacts directory.
       setArtifacts = ''
@@ -310,7 +309,7 @@ rec {
         env:
         env.disk
         // {
-          byInstaller = lib.mapAttrs (_: variant: variant.disk) variants.${env.name};
+          installers = byName installers (additions env);
         }
       );
     };

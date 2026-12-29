@@ -4,10 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde::Deserialize;
-
-use crate::EnvironmentDisk;
 
 #[derive(Clone, Deserialize)]
 pub struct Config {
@@ -21,9 +19,8 @@ pub struct Environment {
     /// Also names the flake attribute `tmachine-envs.<name>` that builds
     /// the environment's boot files (see [`crate::EnvironmentDisk`]).
     pub name: String,
-    /// Environment and ordered features, also written to the boot directory.
-    #[serde(default)]
-    pub selection: Option<String>,
+    /// Digest of the environment manifest, independent of the installer.
+    pub fingerprint: String,
     /// Optional install-time Ansible hook for environment fixtures built from
     /// the commit under test (e.g., `middleware-http-hooks`).
     #[serde(default)]
@@ -42,9 +39,8 @@ pub struct Playbooks {
 #[derive(Clone, Deserialize)]
 pub struct Installer {
     pub name: String,
-    /// Only installers adding features have a per-environment selection.
-    #[serde(rename = "byEnvironment", default)]
-    pub by_environment: Option<BTreeMap<String, Option<Environment>>>,
+    #[serde(default, rename = "hasFeatures")]
+    pub has_features: bool,
     #[serde(flatten)]
     pub hook: Playbooks,
 }
@@ -74,40 +70,6 @@ fn lookup<'a, T>(
 }
 
 impl Config {
-    /// Resolve the boot files and their matching install hook together.
-    pub async fn resolve<'a>(
-        &'a self,
-        name: &str,
-        installer: Option<&'a Installer>,
-        dir: Option<&Path>,
-    ) -> Result<(&'a Environment, EnvironmentDisk)> {
-        let mut environment = self.environment(name)?;
-        if let Some(installer) = installer
-            && let Some(variants) = &installer.by_environment
-        {
-            let installer = &installer.name;
-            environment = variants
-                .get(name)
-                .and_then(Option::as_ref)
-                .with_context(|| {
-                    format!(
-                        "installer {installer} features cannot be applied to {name}; \
-                     build the {name}.byInstaller.{installer} attribute for details"
-                    )
-                })?;
-        }
-        let disk = EnvironmentDisk::resolve(&environment.name, dir).await?;
-        if let Some(expected) = &environment.selection {
-            let actual = std::fs::read_to_string(disk.path().join("selection"))
-                .with_context(|| format!("missing feature selection for {}", environment.name))?;
-            ensure!(
-                actual == *expected,
-                "boot files for {actual} do not match requested {expected}"
-            );
-        }
-        Ok((environment, disk))
-    }
-
     pub fn environment(&self, name: &str) -> Result<&Environment> {
         lookup(&self.environments, "environment", name, |env| &env.name)
     }

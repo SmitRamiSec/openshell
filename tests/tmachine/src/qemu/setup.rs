@@ -10,22 +10,34 @@ use anyhow::{Context, Result, bail, ensure};
 use blake3::Hasher;
 
 use super::layer::{hash_file, hash_files};
+use crate::config::{Environment, Installer, Playbooks};
 
 /// The environment variable naming a program that prints an environment's
-/// directory, given its name (see [`EnvironmentDisk::resolve`]).
+/// directory, given its name (see [`Parts::resolve`]).
 pub const RESOLVE_ENVIRONMENT: &str = "TMACHINE_RESOLVE_ENVIRONMENT";
 
-/// An environment's boot files, prepared by the caller (the Nix wrappers
-/// build `tmachine-envs.<environment>`): the distro disk, kernel and initrd,
-/// the first-boot layers, and an optional read-only image inputs disk.
+/// A manifest and its temporary Nix GC root.
+#[derive(Clone, Debug)]
+struct Parts {
+    dir: PathBuf,
+    _root: Option<Arc<tempfile::TempDir>>,
+}
+
+#[derive(Debug)]
+struct Launch {
+    _media: tempfile::TempDir,
+    _environment: Parts,
+    _installer: Option<Parts>,
+}
+
+/// QEMU boot files. Cloning keeps the media and both GC roots alive.
 #[derive(Clone, Debug)]
 pub struct EnvironmentDisk {
     dir: PathBuf,
     pub(super) root_args: String,
     pub(super) layers: String,
     inputs: Option<PathBuf>,
-    // The Nix resolver places its GC root here. Session keeps a clone alive.
-    _root: Option<Arc<tempfile::TempDir>>,
+    launch: Option<Arc<Launch>>,
 }
 
 impl EnvironmentDisk {
@@ -69,7 +81,7 @@ impl EnvironmentDisk {
         let size = dir.join("layers.tar").metadata()?.len();
         ensure!(size > 0 && size % 512 == 0, "invalid layers.tar size");
         let inputs = dir.join("inputs.ext4");
-        let declared = hashes.contains_key("inputs.ext4");
+        let declared = hashes.contains_key("inputs");
         ensure!(
             declared == inputs.is_file(),
             "inputs.ext4 does not match environment identity"
@@ -80,18 +92,73 @@ impl EnvironmentDisk {
             dir,
             layers,
             inputs,
-            _root: None,
+            launch: None,
             root_args,
         })
     }
 
+    /// Resolve only the environment. No installer dependencies or boot media.
+    pub async fn setup(environment: &str) -> Result<PathBuf> {
+        Ok(Parts::resolve(environment, None).await?.dir)
+    }
+
+    /// Assemble once for this invocation, sharing the media between the
+    /// install VM and its disposable session.
+    pub async fn prepare(
+        environment: &Environment,
+        installer: &Installer,
+        dir: Option<&Path>,
+    ) -> Result<(Self, Environment)> {
+        let base = Parts::resolve(&environment.name, dir).await?;
+        let mut selected = environment.clone();
+        let extra = if installer.has_features {
+            let attr = format!("{}.installers.{}", environment.name, installer.name);
+            let parts = Parts::resolve(&attr, None).await?;
+            // Host playbooks only come from the configured resolver, never
+            // from a caller-supplied --environment-dir.
+            #[derive(serde::Deserialize)]
+            struct Hooks {
+                install: Option<Playbooks>,
+            }
+            let data = std::fs::read(parts.dir.join("installer.json"))?;
+            selected.install = serde_json::from_slice::<Hooks>(&data)?.install;
+            Some(parts)
+        } else {
+            None
+        };
+        let media = tempfile::tempdir()?;
+        let helper = std::env::var_os("TMACHINE_ASSEMBLE").context("set TMACHINE_ASSEMBLE")?;
+        let status = tokio::process::Command::new(helper)
+            .kill_on_drop(true)
+            .current_dir(media.path())
+            .arg(&base.dir)
+            .arg(&environment.fingerprint)
+            .args(extra.iter().map(|parts| &parts.dir))
+            .status()
+            .await
+            .context("assemble tmachine boot media")?;
+        ensure!(status.success(), "boot media assembly failed ({status})");
+        let mut disk = Self::open(media.path())?;
+        disk.launch = Some(Arc::new(Launch {
+            _media: media,
+            _environment: base,
+            _installer: extra,
+        }));
+        Ok((disk, selected))
+    }
+}
+
+impl Parts {
     /// Use `dir` if given; otherwise run the program named by
     /// [`RESOLVE_ENVIRONMENT`] with the environment's name as its only
     /// argument and use the directory it prints. The Nix wrappers set it to
     /// a script that builds `tmachine-envs.<environment>`.
-    pub async fn resolve(environment: &str, dir: Option<&Path>) -> Result<Self> {
+    async fn resolve(environment: &str, dir: Option<&Path>) -> Result<Self> {
         if let Some(dir) = dir {
-            return Self::open(dir);
+            return Ok(Self {
+                dir: dir.canonicalize()?,
+                _root: None,
+            });
         }
         let resolver = std::env::var_os(RESOLVE_ENVIRONMENT).with_context(|| {
             format!(
@@ -134,11 +201,14 @@ impl EnvironmentDisk {
                 resolver.display()
             );
         };
-        let mut disk = Self::open(dir.trim())?;
-        disk._root = Some(Arc::new(root));
-        Ok(disk)
+        Ok(Self {
+            dir: Path::new(dir.trim()).canonicalize()?,
+            _root: Some(Arc::new(root)),
+        })
     }
+}
 
+impl EnvironmentDisk {
     pub fn path(&self) -> &Path {
         &self.dir
     }
@@ -155,8 +225,9 @@ impl EnvironmentDisk {
         hasher.update(&(backing.len() as u64).to_le_bytes());
         hasher.update(backing);
         hash_file(&mut hasher, &self.dir.join("identity"))?;
-        // A copied --environment-dir can change without regenerating its manifest.
-        if !self.dir.starts_with("/nix/store") {
+        // Direct callers of open() can supply mutable boot files. Launch
+        // media already has fresh digests and a different temp path each run.
+        if self.launch.is_none() && !self.dir.starts_with("/nix/store") {
             let mut files = vec![
                 rootfs,
                 self.kernel(),
@@ -224,49 +295,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn installer_selects_matching_boot_files_and_hook() {
-        let config: crate::config::Config = serde_saphyr::from_str(
-            r"
-environments:
-  - {name: cluster, selection: plain}
-  - {name: docker, selection: docker}
-installers:
-  - {name: none, playbooks: []}
-  - name: ha
-    playbooks: [gateway]
-    byEnvironment:
-      docker: null
-      cluster:
-        name: cluster.byInstaller.ha
-        selection: postgres
-        install: {playbooks: [fixture]}
-testsuites: []
-",
-        )
-        .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        boot_files(dir.path());
-        let path = Some(dir.path());
-        let ha = Some(config.installer("ha").unwrap());
-        let none = Some(config.installer("none").unwrap());
-        let selection = dir.path().join("selection");
-        assert!(config.resolve("cluster", ha, path).await.is_err());
-        std::fs::write(&selection, "plain").unwrap();
-        assert!(config.resolve("cluster", none, path).await.is_ok());
-        assert!(config.resolve("cluster", ha, path).await.is_err());
-        std::fs::write(&selection, "postgres").unwrap();
-        assert!(config.resolve("cluster", none, path).await.is_err());
-        let (env, _) = config.resolve("cluster", ha, path).await.unwrap();
-        assert_eq!(env.name, "cluster.byInstaller.ha");
-        assert_eq!(
-            env.install.as_ref().unwrap().playbooks,
-            [PathBuf::from("fixture")]
-        );
-        std::fs::write(selection, "docker").unwrap();
-        assert!(config.resolve("docker", ha, path).await.is_err());
-    }
-
-    #[tokio::test]
     async fn resolve_runs_the_resolver_with_the_name() {
         let env = tempfile::tempdir().unwrap();
         boot_files(env.path());
@@ -277,10 +305,10 @@ testsuites: []
             "ln -s {0} \"$TMACHINE_ENVIRONMENT_OUT_LINK\" && echo \"$TMACHINE_ENVIRONMENT_OUT_LINK\" > {0}/link && [ \"$#\" = 1 ] && [ \"$1\" = 'a b;$(x)' ] && echo {0}",
             env.path().display()
         );
-        let disk = EnvironmentDisk::resolve_with(&resolver(bin.path(), &script), "a b;$(x)")
+        let disk = Parts::resolve_with(&resolver(bin.path(), &script), "a b;$(x)")
             .await
             .unwrap();
-        assert_eq!(disk.path(), env.path().canonicalize().unwrap());
+        assert_eq!(disk.dir, env.path().canonicalize().unwrap());
         let link = std::fs::read_to_string(env.path().join("link")).unwrap();
         let link = Path::new(link.trim());
         let session = disk.clone();
@@ -294,18 +322,10 @@ testsuites: []
     async fn resolve_fails_on_a_failing_or_ambiguous_resolver() {
         let bin = tempfile::tempdir().unwrap();
         let failing = resolver(bin.path(), "exit 3");
-        assert!(
-            EnvironmentDisk::resolve_with(&failing, "env")
-                .await
-                .is_err()
-        );
+        assert!(Parts::resolve_with(&failing, "env").await.is_err());
         let two = tempfile::tempdir().unwrap();
         let ambiguous = resolver(two.path(), "echo /a; echo /b");
-        assert!(
-            EnvironmentDisk::resolve_with(&ambiguous, "env")
-                .await
-                .is_err()
-        );
+        assert!(Parts::resolve_with(&ambiguous, "env").await.is_err());
     }
 
     #[tokio::test]
@@ -314,7 +334,7 @@ testsuites: []
         let slow = resolver(bin.path(), "exec sleep 2");
         let result = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            EnvironmentDisk::resolve_with(&slow, "env"),
+            Parts::resolve_with(&slow, "env"),
         )
         .await;
         assert!(result.is_err(), "resolver blocked the runtime until exit");
@@ -324,10 +344,8 @@ testsuites: []
     async fn resolve_prefers_the_given_directory() {
         let env = tempfile::tempdir().unwrap();
         boot_files(env.path());
-        let disk = EnvironmentDisk::resolve("any", Some(env.path()))
-            .await
-            .unwrap();
-        assert_eq!(disk.path(), env.path().canonicalize().unwrap());
+        let disk = Parts::resolve("any", Some(env.path())).await.unwrap();
+        assert_eq!(disk.dir, env.path().canonicalize().unwrap());
     }
 
     #[test]
@@ -369,11 +387,7 @@ testsuites: []
         assert!(EnvironmentDisk::open(root).is_err());
         let identity = root.join("identity");
         let manifest = std::fs::read_to_string(&identity).unwrap();
-        std::fs::write(
-            &identity,
-            format!("{manifest}{}  inputs.ext4\n", "b".repeat(64)),
-        )
-        .unwrap();
+        std::fs::write(&identity, format!("{manifest}{}  inputs\n", "b".repeat(64))).unwrap();
         let disk = EnvironmentDisk::open(root).unwrap();
         let before = disk.identity().unwrap();
         std::fs::write(&inputs, "other").unwrap();
