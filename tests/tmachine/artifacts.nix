@@ -149,6 +149,18 @@ rec {
             pkgs.lib.concatMapStringsSep " " (image: ''"${image.remote}:$2"'') imagesByName
           }
           ;;
+        runner)
+          # Extract the Linux host runner and Node from the sandbox client image.
+          image=''${2:?usage: workload-images runner IMAGE DIRECTORY}
+          runner=''${3:?usage: workload-images runner IMAGE DIRECTORY}
+          mkdir "$runner"
+          container=$(docker create "$image")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          mkdir "$runner/bin"
+          docker cp "$container:/usr/local/bin/node" "$runner/bin/node"
+          docker cp "$container:/opt/mcp-conformance" "$runner/conformance"
+          docker cp "$container:/opt/openshell" "$runner/openshell"
+          ;;
         *) exit 2 ;;
       esac
     '';
@@ -170,21 +182,12 @@ rec {
 
       workload-images archive
 
-      # The mcp-conformance suite runs the upstream runner on the test host,
-      # from the layout its README describes: the image's Node (Debian
-      # bookworm's glibc, which the Ubuntu test host's glibc runs), the built
-      # runner and the suite's files.
       runner=$(mktemp -d)
-      container=$(docker create ${workloads.e2e-mcp-conformance.local})
-      trap 'docker rm "$container" >/dev/null; rm -rf "$runner"' EXIT
-      mkdir -p "$runner/bin"
-      docker cp "$container:/usr/local/bin/node" "$runner/bin/node"
-      docker cp "$container:/opt/mcp-conformance" "$runner/conformance"
-      docker cp "$container:/opt/openshell" "$runner/openshell"
-      # The test user runs it: mktemp's directory is private.
-      chmod -R u+rwX,go+rX "$runner"
+      trap 'rm -rf "$runner"' EXIT
+      workload-images runner ${workloads.e2e-mcp-conformance.local} "$runner/host"
+      chmod -R u+rwX,go+rX "$runner/host"
       mkdir -p artifacts/test-fixtures
-      tar -C "$runner" -czf artifacts/test-fixtures/mcp-conformance-runner.tar.gz .
+      tar -C "$runner/host" -czf artifacts/test-fixtures/mcp-conformance-runner.tar.gz .
     '';
   };
 

@@ -53,8 +53,17 @@ nix run .#openshell-test-runner -- run \
   --family features --package mcp-conformance
 ```
 
-Set `OPENSHELL_TEST_MCP_CONFORMANCE_RUNNER` to the unpacked runner directory.
-`OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE` overrides the
-[latest published workload image](../../../workload/README.md). The
-sandbox must reach the test host at `host.openshell.internal`, so the suite
-can run on any driver whose environment provides both.
+For a standalone run on Linux, extract the host runner from the same image
+the sandbox will use. Only use a trusted image: the suite runs its Node
+binary and JavaScript directly on the host. From the repository root,
+select a published commit or a local build available to Docker and your driver:
+
+```shell
+export OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE=openshell/e2e-mcp-conformance:dev
+export OPENSHELL_TEST_MCP_CONFORMANCE_RUNNER="$(mktemp -d)/runner"
+nix run .#workload-images -- runner \
+  "$OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE" "$OPENSHELL_TEST_MCP_CONFORMANCE_RUNNER"
+```
+
+Use a new directory when switching images. The sandbox must reach the test
+host at `host.openshell.internal`.

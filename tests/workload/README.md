@@ -5,7 +5,9 @@
 
 The Python and MCP suites use `ghcr.io/ai-openshell/openshell/e2e-python`
 and `ghcr.io/ai-openshell/openshell/e2e-mcp-conformance`, respectively.
-Docker and Kubernetes resolve an omitted tag to `latest`.
+For standalone runs and tmachine's `none` installer, Docker and Kubernetes
+resolve the defaults to `latest` from `main`. If your branch changes a
+Dockerfile, override the image to test your branch's build.
 The [workload publisher](../../.github/workflows/publish-workloads.yml) updates
 `latest` from `main` after checking both Linux amd64 and arm64. For a
 specific build, append `:<full-commit-sha>` to the repository name.
@@ -13,7 +15,8 @@ specific build, append `:<full-commit-sha>` to the repository name.
 Set `OPENSHELL_TEST_PYTHON_IMAGE` or `OPENSHELL_TEST_MCP_CONFORMANCE_IMAGE`
 to a complete image reference to override the default. Offline tmachine
 installers use these overrides to select preloaded `openshell/<name>:dev`
-images. The MCP suite also requires its [host runner](../suites/features/mcp-conformance/README.md).
+images built from the checkout. For MCP, use the sandbox image and
+[host runner](../suites/features/mcp-conformance/README.md#running) from the same build.
 
 ## Add a suite image
 
@@ -29,8 +32,10 @@ images. The MCP suite also requires its [host runner](../suites/features/mcp-con
    Set `buildArgs` for Docker build arguments.
    `nix run .#workload-images -- archive` saves `images/openshell-e2e-sample-dev.tar`
    under `artifacts/`. The publisher builds both architectures natively.
-2. In the suite, read `OPENSHELL_TEST_SAMPLE_IMAGE` and default to
-   `ghcr.io/ai-openshell/openshell/e2e-sample`. For offline runs,
+2. Use `testkit::image_from_env` with `OPENSHELL_TEST_SAMPLE_IMAGE` and
+   `ghcr.io/ai-openshell/openshell/e2e-sample` as the default. Add a
+   `checkWorkload` assertion in [checks.nix](../tmachine/checks.nix) to keep
+   the Rust constants in sync with Nix. For offline runs,
    add `images = [ (tmachineLib.workload "e2e-sample") ];` to the tmachine environment or feature.
    Docker, Podman and K3s load the selected archives and publish the overrides.
    Their bases already include `e2e-python`. See the

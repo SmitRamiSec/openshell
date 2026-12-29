@@ -33,6 +33,15 @@ in
   tmachine-layers =
     let
       lib = pkgs.lib;
+      workloads = import ../workload/images.nix { inherit lib; };
+      checkWorkload =
+        image: file:
+        let
+          source = builtins.readFile file;
+        in
+        lib.assertMsg (
+          lib.hasInfix ''"${image.override}"'' source && lib.hasInfix ''"${image.remote}"'' source
+        ) "${toString file} must use ${image.override} and ${image.remote}";
       private = layers.mkLayer {
         name = "private";
         dirs = [
@@ -241,6 +250,9 @@ in
     ) "none" false;
     assert local.install.vars.mode == "local" && local.images == [ ];
     assert cluster.install == null && cluster.images == split.k3s.images;
+    assert checkWorkload workloads.e2e-python ../testkit/testkit/src/image.rs;
+    assert checkWorkload workloads.e2e-mcp-conformance
+      ../suites/features/mcp-conformance/tests/mcp_conformance.rs;
     assert
       consumer.images.inputs.openshell_workload_e2e_python == "images/openshell-e2e-python-dev.tar";
     assert

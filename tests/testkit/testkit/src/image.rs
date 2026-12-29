@@ -36,7 +36,8 @@ pub fn python_image() -> String {
     image_from_env(PYTHON_IMAGE_ENV, DEFAULT_PYTHON_IMAGE)
 }
 
-fn image_from_env(var: &str, default: &str) -> String {
+/// Use the image reference in `var`, or `default` if it is unset or blank.
+pub fn image_from_env(var: &str, default: &str) -> String {
     std::env::var(var)
         .ok()
         .filter(|image| !image.trim().is_empty())
