@@ -401,6 +401,9 @@ impl KubernetesComputeDriver {
         namespace: &str,
         descriptor: &SandboxRuntimeDescriptor,
     ) -> Result<(NetworkPolicy, NetworkPolicy), KubernetesDriverError> {
+        if self.shared_supervisor.is_none() {
+            Box::pin(self.ensure_egress_probe_policies(namespace)).await?;
+        }
         let names = record.names();
         let policies = Api::<NetworkPolicy>::namespaced(self.client.clone(), namespace);
         let [expected_workload, expected_supervisor] =

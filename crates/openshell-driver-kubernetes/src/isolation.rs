@@ -27,6 +27,7 @@ use openshell_sandbox_backend::boundary_protocol::{
     BoundaryConfig, BoundaryListener, GatewayVerificationKey, SandboxRuntimeDescriptor,
     SandboxTlsClientConfig, SandboxTlsServerConfig, SandboxTransport,
 };
+use openshell_sandbox_backend::egress_probe::{ALLOWED_PORT, FORBIDDEN_PORT};
 use serde::Serialize;
 
 use crate::config::KubernetesControlConnection;
@@ -285,37 +286,79 @@ pub fn runtime_control_policy(namespace: &str, name: &str, pair: &str, port: u16
     }
 }
 
-/// Ingress from every `OpenShell` workload Pod in the namespace to every
-/// supervisor Pod on the egress probe port.
+/// The two namespace-wide policies behind the egress check
+/// ([`openshell_sandbox_backend::egress_probe`]).
+///
+/// The first admits both probe ports at the supervisors in one rule, so a
+/// supervisor that answers on the allowed port would also answer on the
+/// forbidden one. The second lets workloads reach only the allowed port. The
+/// workloads' own egress policy is then all that can block the other.
+///
+/// They must stay separate. kube-router, the k3s default, applies every rule of
+/// a policy to each Pod the policy selects, whatever the direction, so one
+/// policy selecting both Pods would open the forbidden port.
 #[must_use]
-pub fn egress_probe_ingress_policy(namespace: &str, name: &str, port: u16) -> NetworkPolicy {
-    let role = |role| LabelSelector {
-        match_labels: Some(role_labels(role)),
-        ..Default::default()
+pub fn egress_probe_policies(
+    namespace: &str,
+    supervisor_ingress: &str,
+    workload_egress: &str,
+) -> [NetworkPolicy; 2] {
+    let role = |role| {
+        Some(LabelSelector {
+            match_labels: Some(role_labels(role)),
+            ..Default::default()
+        })
     };
-    NetworkPolicy {
+    let peer = |name| {
+        Some(vec![NetworkPolicyPeer {
+            pod_selector: role(name),
+            ..Default::default()
+        }])
+    };
+    let ports = |ports: &[u16]| {
+        let ports = ports.iter().flat_map(|port| {
+            ["TCP", "UDP"].map(|protocol| NetworkPolicyPort {
+                port: Some(IntOrString::Int(i32::from(*port))),
+                protocol: Some(protocol.to_string()),
+                ..Default::default()
+            })
+        });
+        Some(ports.collect())
+    };
+    let policy = |name: &str, spec| NetworkPolicy {
         metadata: ObjectMeta {
             name: Some(name.to_string()),
             namespace: Some(namespace.to_string()),
             ..Default::default()
         },
-        spec: Some(NetworkPolicySpec {
-            pod_selector: Some(role(SUPERVISOR_ROLE)),
-            policy_types: Some(vec!["Ingress".to_string()]),
-            ingress: Some(vec![NetworkPolicyIngressRule {
-                from: Some(vec![NetworkPolicyPeer {
-                    pod_selector: Some(role(WORKLOAD_ROLE)),
-                    ..Default::default()
+        spec: Some(spec),
+    };
+    [
+        policy(
+            supervisor_ingress,
+            NetworkPolicySpec {
+                pod_selector: role(SUPERVISOR_ROLE),
+                policy_types: Some(vec!["Ingress".to_string()]),
+                ingress: Some(vec![NetworkPolicyIngressRule {
+                    from: peer(WORKLOAD_ROLE),
+                    ports: ports(&[ALLOWED_PORT, FORBIDDEN_PORT]),
                 }]),
-                ports: Some(vec![NetworkPolicyPort {
-                    port: Some(IntOrString::Int(i32::from(port))),
-                    protocol: Some("TCP".to_string()),
-                    ..Default::default()
+                ..Default::default()
+            },
+        ),
+        policy(
+            workload_egress,
+            NetworkPolicySpec {
+                pod_selector: role(WORKLOAD_ROLE),
+                policy_types: Some(vec!["Egress".to_string()]),
+                egress: Some(vec![NetworkPolicyEgressRule {
+                    to: peer(SUPERVISOR_ROLE),
+                    ports: ports(&[ALLOWED_PORT]),
                 }]),
-            }]),
-            ..Default::default()
-        }),
-    }
+                ..Default::default()
+            },
+        ),
+    ]
 }
 
 /// Per-sandbox allowance for runtime-initiated control to a shared supervisor.
@@ -887,29 +930,38 @@ mod tests {
     }
 
     #[test]
-    fn only_the_workload_egress_policy_blocks_the_egress_probe() {
-        const PROBE_PORT: u16 = 5504;
-        let allows = |ports: &Option<Vec<NetworkPolicyPort>>| {
-            ports.as_ref().is_none_or(|ports| {
-                ports
-                    .iter()
-                    .any(|port| port.port == Some(IntOrString::Int(i32::from(PROBE_PORT))))
-            })
+    fn only_the_workloads_egress_blocks_the_forbidden_probe_port() {
+        let numbers = |ports: &Option<Vec<NetworkPolicyPort>>| {
+            let ports = ports.as_ref().expect("named ports").iter();
+            ports
+                .map(|port| (port.port.clone(), port.protocol.clone().unwrap()))
+                .collect::<Vec<_>>()
         };
-        let probe = egress_probe_ingress_policy("openshell", "probe", PROBE_PORT)
-            .spec
-            .unwrap();
-        assert_eq!(
-            probe.pod_selector.unwrap().match_labels,
-            Some(role_labels(SUPERVISOR_ROLE))
-        );
-        assert_eq!(probe.policy_types, Some(vec!["Ingress".to_string()]));
-        assert!(allows(&probe.ingress.unwrap()[0].ports));
+        let both = |port: u16| {
+            ["TCP", "UDP"]
+                .map(|protocol| (Some(IntOrString::Int(port.into())), protocol.to_string()))
+        };
+        let [ingress, egress] = egress_probe_policies("openshell", "in", "out");
+        // One policy selecting both roles would open the forbidden port under
+        // kube-router.
+        let selected = |policy: &NetworkPolicy| {
+            let selector = policy.spec.clone().unwrap().pod_selector.unwrap();
+            selector.match_labels.unwrap()
+        };
+        assert_eq!(selected(&ingress), role_labels(SUPERVISOR_ROLE));
+        assert_eq!(selected(&egress), role_labels(WORKLOAD_ROLE));
 
-        let control = runtime_control_policy("openshell", "control", "pair", 5500)
-            .spec
-            .unwrap();
-        assert!(!allows(&control.egress.unwrap()[0].ports));
+        let ingress = ingress.spec.unwrap();
+        assert_eq!(ingress.policy_types, Some(vec!["Ingress".to_string()]));
+        let [rule] = <[_; 1]>::try_from(ingress.ingress.unwrap()).expect("one rule");
+        assert_eq!(
+            numbers(&rule.ports),
+            [both(ALLOWED_PORT), both(FORBIDDEN_PORT)].concat()
+        );
+        let egress = egress.spec.unwrap();
+        assert_eq!(egress.policy_types, Some(vec!["Egress".to_string()]));
+        let [rule] = <[_; 1]>::try_from(egress.egress.unwrap()).expect("one rule");
+        assert_eq!(numbers(&rule.ports), both(ALLOWED_PORT));
     }
 
     #[test]

@@ -115,10 +115,7 @@ async fn renewing_boundary_client(
         })
         .await
         .unwrap();
-    client
-        .call_idempotent(Request::Confirm { egress_probe: None })
-        .await
-        .unwrap();
+    client.call_idempotent(Request::Confirm).await.unwrap();
     (client, service, accepted, server)
 }
 
@@ -246,8 +243,7 @@ async fn confirmation_authenticates_captured_bearer_after_slot_changes() {
         .unwrap()
         .channel
         .clone();
-    let envelope =
-        BoundaryClient::prepare_request(Request::Confirm { egress_probe: None }).unwrap();
+    let envelope = BoundaryClient::prepare_request(Request::Confirm).unwrap();
     let response = client
         .exchange_on_channel(channel, &envelope, &credential)
         .await

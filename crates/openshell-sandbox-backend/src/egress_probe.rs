@@ -1,278 +1,411 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Measures whether the network enforces the workload Pod's egress policy.
+//! Observes whether the network enforces the workload Pod's egress policy.
 //!
 //! Kubernetes stores a `NetworkPolicy` whether or not a CNI enforces it, so the
-//! stored object proves nothing. The supervisor opens a port that the workload's
-//! egress policy never allows, and the sandbox runtime, which shares the
-//! workload's Pod network, tries to reach it before any workload code starts.
+//! stored object proves nothing. The supervisor opens two ports that one ingress
+//! rule admits. The workload's egress policy allows only the first, so the
+//! sandbox runtime, which shares the workload's Pod network, must reach that
+//! port and must not reach the second.
+//!
+//! Both ports serve TCP and UDP. A service mesh captures TCP inside the Pod and
+//! can answer for a peer the network blocks, but it leaves UDP alone. Some node
+//! firewalls pass only TCP between nodes. Either protocol is enough to decide.
 
+use std::future::Future;
 use std::io::ErrorKind;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use openshell_core::driver_utils::NetworkPolicyRefusal;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
+/// Supervisor port that the workload's egress policy allows.
+pub const ALLOWED_PORT: u16 = 5504;
 /// Supervisor port that no workload egress rule allows.
-pub const EGRESS_PROBE_PORT: u16 = 5504;
+pub const FORBIDDEN_PORT: u16 = 5505;
 
-/// Sent on every accepted connection. A proxy in the Pod's network path can
-/// accept a connection the network then blocks, so only these bytes prove that
-/// the supervisor was reached.
-const BANNER: &[u8; 22] = b"openshell-egress-probe";
+/// The only thing either port says. Request and answer have the same size, so
+/// the UDP side cannot amplify traffic.
+const TOKEN: &[u8; 22] = b"openshell-egress-probe";
 
-/// How long an open path may stay open before it counts as unenforced. CNIs
-/// that program policies after a Pod starts leave a short initial window.
-const PROPAGATION_GRACE: Duration = Duration::from_secs(15);
-const RETRY_INTERVAL: Duration = Duration::from_millis(250);
-/// Long enough for one retransmitted SYN, so a lost packet does not make a
-/// reachable supervisor look unreachable.
-const ALLOWED_TIMEOUT: Duration = Duration::from_secs(2);
-/// The cost of each launch where the network drops packets silently.
-const FORBIDDEN_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long either port may take to answer. It is the same for both, so a slow
+/// network cannot make an open port look blocked. Every launch pays it where the
+/// network drops packets silently.
+const ANSWER_TIMEOUT: Duration = Duration::from_millis(250);
+const DATAGRAM_INTERVAL: Duration = Duration::from_millis(50);
+const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(250);
 
-/// Two ports of one supervisor Pod, distinguished only by the workload's
-/// egress policy.
+/// The two supervisor ports, as the runtime addresses them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EgressProbe {
-    /// The control port, which the workload Pod may reach.
     pub allowed: SocketAddr,
-    /// An [`EgressProbeListener`], which the workload Pod must not reach.
     pub forbidden: SocketAddr,
 }
 
-/// What the sandbox runtime observed from the workload's Pod network.
+/// What one look at both ports shows over one protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EgressPolicyEvidence {
-    /// The allowed port answered and the forbidden port did not.
-    Enforced,
-    /// The forbidden port still answered after the propagation grace.
-    NotEnforced,
-    /// The measurement cannot tell, for example behind a service-mesh proxy.
-    Inconclusive,
+pub enum EgressPath {
+    /// The allowed port did not answer, so nothing follows about the other.
+    Unknown,
+    /// Only the allowed port answered.
+    Silent,
+    /// The allowed port answered, and the network refused the forbidden one.
+    Refused,
+    /// The forbidden port answered.
+    Open,
+}
+
+/// One look at both ports over both protocols.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressObservation {
+    pub tcp: EgressPath,
+    pub udp: EgressPath,
+}
+
+/// What the observations so far prove about one protocol.
+#[derive(Clone, Copy, Debug, Default)]
+struct PathHistory {
+    /// The forbidden port answered, and nothing has shown it blocked since.
+    open: bool,
+    /// The last observation was silence. A lost packet looks the same, so it
+    /// counts only when repeated.
+    silent: bool,
+    blocked: bool,
+}
+
+impl PathHistory {
+    fn record(&mut self, path: EgressPath) {
+        self.blocked = match path {
+            EgressPath::Refused => true,
+            EgressPath::Silent => self.blocked || self.silent,
+            EgressPath::Unknown => self.blocked,
+            EgressPath::Open => false,
+        };
+        self.silent = path == EgressPath::Silent;
+        self.open = path == EgressPath::Open || (self.open && !self.blocked);
+    }
+
+    const fn is_undecided(self) -> bool {
+        !self.blocked && (self.open || self.silent)
+    }
+}
+
+/// Decides from a sequence of observations whether a launch may go on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EgressVerdict {
+    tcp: PathHistory,
+    udp: PathHistory,
+}
+
+impl EgressVerdict {
+    /// Record one observation. Returns whether the policy is now known to be
+    /// enforced: at least one protocol is blocked, and the other is blocked too
+    /// or was never measurable.
+    pub fn record(&mut self, observation: EgressObservation) -> bool {
+        self.tcp.record(observation.tcp);
+        self.udp.record(observation.udp);
+        (self.tcp.blocked || self.udp.blocked)
+            && !self.tcp.is_undecided()
+            && !self.udp.is_undecided()
+    }
+
+    /// Why to refuse the launch when no time is left for more observations.
+    #[must_use]
+    pub const fn refusal(&self) -> NetworkPolicyRefusal {
+        if self.tcp.open || self.udp.open {
+            NetworkPolicyRefusal::NotEnforced
+        } else {
+            NetworkPolicyRefusal::Unverified
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reach {
-    Blocked,
-    Reached,
-    Unknown,
+    Answered,
+    Refused,
+    Silent,
+    /// Something accepted the connection, but not provably the supervisor.
+    Unclear,
 }
 
-impl EgressProbe {
-    /// Measure the policy, waiting out the window before a new Pod's policy
-    /// takes effect.
-    pub async fn measure(self) -> EgressPolicyEvidence {
-        self.measure_within(PROPAGATION_GRACE).await
-    }
-
-    pub(crate) async fn measure_within(self, grace: Duration) -> EgressPolicyEvidence {
-        let deadline = tokio::time::Instant::now() + grace;
-        let mut last = observe(self).await;
-        if last != EgressPolicyEvidence::NotEnforced {
-            return last;
-        }
-        // The port was open, so one lost or slow sample is no longer proof that
-        // a policy took effect.
-        while tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(RETRY_INTERVAL).await;
-            let evidence = observe(self).await;
-            if evidence == EgressPolicyEvidence::Enforced && last == evidence {
-                return evidence;
-            }
-            last = evidence;
-        }
-        EgressPolicyEvidence::NotEnforced
-    }
-}
-
-async fn observe(probe: EgressProbe) -> EgressPolicyEvidence {
-    let allowed = tokio::time::timeout(
-        ALLOWED_TIMEOUT,
-        openshell_core::net::connect_tcp_nodelay_best_effort(probe.allowed),
+/// Try both ports once from this process's network.
+pub async fn observe(probe: EgressProbe) -> EgressObservation {
+    let (tcp, udp) = tokio::join!(
+        observe_path(probe, reach_tcp),
+        observe_path(probe, reach_udp)
     );
-    if !matches!(allowed.await, Ok(Ok(_))) {
-        return EgressPolicyEvidence::Inconclusive;
-    }
-    // Three at once, so that losing one packet does not look like a policy.
-    let attempts = <[Reach; 3]>::from(tokio::join!(
-        reach(probe.forbidden),
-        reach(probe.forbidden),
-        reach(probe.forbidden)
-    ));
-    if attempts.contains(&Reach::Reached) {
-        EgressPolicyEvidence::NotEnforced
-    } else if attempts.contains(&Reach::Unknown) {
-        EgressPolicyEvidence::Inconclusive
-    } else {
-        EgressPolicyEvidence::Enforced
+    EgressObservation { tcp, udp }
+}
+
+async fn observe_path<F: Future<Output = Reach>>(
+    probe: EgressProbe,
+    reach: impl Fn(SocketAddr) -> F,
+) -> EgressPath {
+    // The allowed port comes first. Its answer shows that the supervisor's node
+    // already admits this Pod, and one rule admits both ports.
+    let allowed = reach(probe.allowed).await;
+    match (allowed, reach(probe.forbidden).await) {
+        (_, Reach::Answered) => EgressPath::Open,
+        (Reach::Answered, Reach::Refused) => EgressPath::Refused,
+        (Reach::Answered, Reach::Silent) => EgressPath::Silent,
+        _ => EgressPath::Unknown,
     }
 }
 
-async fn reach(address: SocketAddr) -> Reach {
+async fn reach_tcp(address: SocketAddr) -> Reach {
     let connect = openshell_core::net::connect_tcp_nodelay_best_effort(address);
-    let mut stream = match tokio::time::timeout(FORBIDDEN_TIMEOUT, connect).await {
+    let mut stream = match timeout(ANSWER_TIMEOUT, connect).await {
         Ok(Ok(stream)) => stream,
-        Err(_) => return Reach::Blocked,
-        Ok(Err(error)) => {
-            return match error.kind() {
-                ErrorKind::ConnectionRefused
-                | ErrorKind::HostUnreachable
-                | ErrorKind::NetworkUnreachable
-                | ErrorKind::PermissionDenied
-                | ErrorKind::TimedOut => Reach::Blocked,
-                _ => Reach::Unknown,
-            };
+        Ok(Err(error)) => return failure(&error),
+        Err(_) => return Reach::Silent,
+    };
+    let mut answer = [0; TOKEN.len()];
+    match timeout(ANSWER_TIMEOUT, stream.read_exact(&mut answer)).await {
+        Ok(Ok(_)) if &answer == TOKEN => Reach::Answered,
+        _ => Reach::Unclear,
+    }
+}
+
+async fn reach_udp(address: SocketAddr) -> Reach {
+    let any = if address.is_ipv6() {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    };
+    let exchange = async {
+        let socket = UdpSocket::bind((any, 0)).await?;
+        socket.connect(address).await?;
+        let mut answer = [0; TOKEN.len()];
+        loop {
+            socket.send(TOKEN).await?;
+            if let Ok(received) = timeout(DATAGRAM_INTERVAL, socket.recv(&mut answer)).await {
+                let answered = received? == TOKEN.len() && &answer == TOKEN;
+                return Ok(if answered {
+                    Reach::Answered
+                } else {
+                    Reach::Unclear
+                });
+            }
         }
     };
-    let mut banner = [0; BANNER.len()];
-    match tokio::time::timeout(FORBIDDEN_TIMEOUT, stream.read_exact(&mut banner)).await {
-        Ok(Ok(_)) if &banner == BANNER => Reach::Reached,
-        _ => Reach::Unknown,
+    match timeout(ANSWER_TIMEOUT, exchange).await {
+        Ok(Ok(reach)) => reach,
+        Ok(Err(error)) => failure(&error),
+        Err(_) => Reach::Silent,
     }
 }
 
-/// The supervisor's forbidden port. Dropping it closes the port.
+fn failure(error: &std::io::Error) -> Reach {
+    match error.kind() {
+        ErrorKind::ConnectionRefused
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::PermissionDenied => Reach::Refused,
+        ErrorKind::TimedOut => Reach::Silent,
+        _ => Reach::Unclear,
+    }
+}
+
+/// The supervisor's two ports. Dropping it closes them.
 #[derive(Debug)]
 pub struct EgressProbeListener {
-    address: SocketAddr,
-    accept_task: tokio::task::AbortHandle,
+    probe: EgressProbe,
+    _tasks: JoinSet<()>,
 }
 
 impl EgressProbeListener {
-    /// Listen on this supervisor Pod's own address.
-    pub async fn bind(pod_ip: IpAddr) -> std::io::Result<Self> {
-        Self::bind_address(SocketAddr::new(pod_ip, EGRESS_PROBE_PORT)).await
+    /// Open both ports on this supervisor Pod's own address.
+    pub async fn open(pod_ip: IpAddr) -> std::io::Result<Self> {
+        Self::open_at(EgressProbe {
+            allowed: SocketAddr::new(pod_ip, ALLOWED_PORT),
+            forbidden: SocketAddr::new(pod_ip, FORBIDDEN_PORT),
+        })
+        .await
     }
 
-    async fn bind_address(address: SocketAddr) -> std::io::Result<Self> {
-        let listener = tokio::net::TcpListener::bind(address).await?;
-        let address = listener.local_addr()?;
-        let accept_task = tokio::spawn(async move {
-            loop {
-                match listener.accept().await {
-                    // The banner fits a new socket's send buffer, so this
-                    // cannot wait for the peer.
-                    Ok((mut stream, _)) => {
-                        let _ = stream.write_all(BANNER).await;
-                    }
-                    Err(_) => tokio::time::sleep(RETRY_INTERVAL).await,
-                }
-            }
-        })
-        .abort_handle();
+    async fn open_at(probe: EgressProbe) -> std::io::Result<Self> {
+        let mut tasks = JoinSet::new();
+        for address in [probe.allowed, probe.forbidden] {
+            tasks.spawn(answer_tcp(TcpListener::bind(address).await?));
+            tasks.spawn(answer_udp(UdpSocket::bind(address).await?));
+        }
         Ok(Self {
-            address,
-            accept_task,
+            probe,
+            _tasks: tasks,
         })
     }
 
     #[must_use]
-    pub const fn address(&self) -> SocketAddr {
-        self.address
+    pub const fn probe(&self) -> EgressProbe {
+        self.probe
     }
 }
 
-impl Drop for EgressProbeListener {
-    fn drop(&mut self) {
-        self.accept_task.abort();
+async fn answer_tcp(listener: TcpListener) {
+    loop {
+        match listener.accept().await {
+            // The token fits a new socket's send buffer, so this cannot wait
+            // for the peer.
+            Ok((mut stream, _)) => {
+                let _ = stream.write_all(TOKEN).await;
+            }
+            Err(_) => tokio::time::sleep(ACCEPT_ERROR_DELAY).await,
+        }
+    }
+}
+
+async fn answer_udp(socket: UdpSocket) {
+    // One byte more than the token, so a longer datagram does not match it.
+    let mut request = [0; TOKEN.len() + 1];
+    loop {
+        match socket.recv_from(&mut request).await {
+            Ok((length, peer)) if request[..length] == TOKEN[..] => {
+                let _ = socket.send_to(TOKEN, peer).await;
+            }
+            Ok(_) => {}
+            Err(_) => tokio::time::sleep(ACCEPT_ERROR_DELAY).await,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::EgressPath::{Open, Refused, Silent, Unknown};
     use super::*;
 
-    const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
-
-    async fn silent_listener() -> (tokio::net::TcpListener, SocketAddr) {
-        let listener = tokio::net::TcpListener::bind(LOOPBACK).await.unwrap();
-        let address = listener.local_addr().unwrap();
-        (listener, address)
-    }
-
-    async fn closed_port() -> SocketAddr {
-        silent_listener().await.1
-    }
-
-    #[tokio::test]
-    async fn a_blocked_forbidden_port_proves_enforcement() {
-        let (_control, allowed) = silent_listener().await;
-        let probe = EgressProbe {
-            allowed,
-            forbidden: closed_port().await,
-        };
-        assert_eq!(probe.measure().await, EgressPolicyEvidence::Enforced);
-    }
-
-    #[tokio::test]
-    async fn a_forbidden_port_that_stays_reachable_is_not_enforced() {
-        let (_control, allowed) = silent_listener().await;
-        let listener = EgressProbeListener::bind_address(LOOPBACK).await.unwrap();
-        let probe = EgressProbe {
-            allowed,
-            forbidden: listener.address(),
-        };
-        assert_eq!(
-            probe.measure_within(Duration::from_millis(300)).await,
-            EgressPolicyEvidence::NotEnforced
-        );
-    }
-
-    #[tokio::test]
-    async fn a_policy_that_takes_effect_during_the_grace_is_enforced() {
-        let (_control, allowed) = silent_listener().await;
-        let listener = EgressProbeListener::bind_address(LOOPBACK).await.unwrap();
-        let probe = EgressProbe {
-            allowed,
-            forbidden: listener.address(),
-        };
-        let close = async {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            drop(listener);
-        };
-        let (evidence, ()) = tokio::join!(probe.measure(), close);
-        assert_eq!(evidence, EgressPolicyEvidence::Enforced);
-    }
-
-    #[tokio::test]
-    async fn a_port_seen_open_is_not_excused_by_one_missed_sample() {
-        let (_control, allowed) = silent_listener().await;
-        let listener = tokio::net::TcpListener::bind(LOOPBACK).await.unwrap();
-        let forbidden = listener.local_addr().unwrap();
-        // Answers the first sample, then closes without the banner.
-        let answered = async {
-            for index in 0.. {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                if index < 3 {
-                    stream.write_all(BANNER).await.unwrap();
-                }
+    fn verdict(observations: &[(EgressPath, EgressPath)]) -> Result<usize, NetworkPolicyRefusal> {
+        let mut verdict = EgressVerdict::default();
+        for (index, (tcp, udp)) in observations.iter().enumerate() {
+            if verdict.record(EgressObservation {
+                tcp: *tcp,
+                udp: *udp,
+            }) {
+                return Ok(index + 1);
             }
-        };
-        let probe = EgressProbe { allowed, forbidden };
-        let evidence = tokio::select! {
-            evidence = probe.measure_within(Duration::from_secs(1)) => evidence,
-            () = answered => unreachable!("the listener never stops"),
-        };
-        assert_eq!(evidence, EgressPolicyEvidence::NotEnforced);
+        }
+        Err(verdict.refusal())
     }
 
-    #[tokio::test]
-    async fn an_unreachable_allowed_port_is_inconclusive() {
-        let probe = EgressProbe {
-            allowed: closed_port().await,
-            forbidden: closed_port().await,
-        };
-        assert_eq!(probe.measure().await, EgressPolicyEvidence::Inconclusive);
+    #[test]
+    fn a_launch_goes_on_only_when_no_protocol_may_still_be_open() {
+        use NetworkPolicyRefusal::{NotEnforced, Unverified};
+        for (observations, expected) in [
+            // A refusal is proof. Silence must repeat.
+            (vec![(Refused, Refused)], Ok(1)),
+            (vec![(Silent, Silent), (Silent, Silent)], Ok(2)),
+            (vec![(Silent, Refused), (Silent, Refused)], Ok(2)),
+            // One protocol is enough when the other cannot be measured.
+            (vec![(Unknown, Refused)], Ok(1)),
+            (vec![(Silent, Unknown), (Silent, Unknown)], Ok(2)),
+            // The policy takes effect while the launch waits.
+            (vec![(Open, Open), (Refused, Refused)], Ok(2)),
+            (vec![(Unknown, Unknown), (Refused, Refused)], Ok(2)),
+            // One protocol must not hide that the other was open.
+            (vec![(Open, Open), (Silent, Refused)], Err(NotEnforced)),
+            (vec![(Open, Open), (Unknown, Refused)], Err(NotEnforced)),
+            (
+                vec![(Open, Refused), (Silent, Refused), (Unknown, Refused)],
+                Err(NotEnforced),
+            ),
+            (
+                vec![(Open, Refused), (Silent, Refused), (Silent, Refused)],
+                Ok(3),
+            ),
+            (vec![(Refused, Unknown), (Open, Unknown)], Ok(1)),
+            (vec![(Silent, Unknown), (Open, Unknown)], Err(NotEnforced)),
+            // Nothing was proven either way.
+            (vec![(Unknown, Unknown); 5], Err(Unverified)),
+            (vec![(Silent, Unknown), (Unknown, Silent)], Err(Unverified)),
+            (vec![], Err(Unverified)),
+        ] {
+            assert_eq!(verdict(&observations), expected, "{observations:?}");
+        }
     }
 
-    #[tokio::test]
-    async fn a_proxy_that_accepts_for_the_supervisor_is_inconclusive() {
-        let (_control, allowed) = silent_listener().await;
-        let (_proxy, forbidden) = silent_listener().await;
-        let probe = EgressProbe { allowed, forbidden };
-        assert_eq!(probe.measure().await, EgressPolicyEvidence::Inconclusive);
+    #[cfg(target_os = "linux")]
+    mod sockets {
+        use super::*;
+
+        /// The ports are fixed, so every test needs a loopback address of its
+        /// own.
+        fn address(host: u8) -> IpAddr {
+            IpAddr::from([127, 69, 17, host])
+        }
+
+        #[tokio::test]
+        async fn an_unblocked_forbidden_port_is_open_over_both_protocols() {
+            let listener = EgressProbeListener::open(address(1)).await.unwrap();
+            assert_eq!(
+                observe(listener.probe()).await,
+                EgressObservation {
+                    tcp: Open,
+                    udp: Open
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_refused_forbidden_port_is_told_from_an_unreachable_supervisor() {
+            let listener = EgressProbeListener::open(address(2)).await.unwrap();
+            let allowed = listener.probe().allowed;
+            let closed = SocketAddr::new(address(3), FORBIDDEN_PORT);
+            for (allowed, path) in [(allowed, Refused), (closed, Unknown)] {
+                assert_eq!(
+                    observe(EgressProbe {
+                        allowed,
+                        forbidden: closed
+                    })
+                    .await,
+                    EgressObservation {
+                        tcp: path,
+                        udp: path
+                    }
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_proxy_that_accepts_for_the_supervisor_proves_nothing() {
+            let proxy = TcpListener::bind((address(4), FORBIDDEN_PORT))
+                .await
+                .unwrap();
+            let ignored = UdpSocket::bind((address(4), FORBIDDEN_PORT)).await.unwrap();
+            let listener = EgressProbeListener::open(address(5)).await.unwrap();
+            let observation = observe(EgressProbe {
+                allowed: listener.probe().allowed,
+                forbidden: proxy.local_addr().unwrap(),
+            })
+            .await;
+            assert_eq!(
+                observation,
+                EgressObservation {
+                    tcp: Unknown,
+                    udp: Silent
+                }
+            );
+            drop(ignored);
+        }
+
+        #[tokio::test]
+        async fn dropping_the_listener_closes_its_ports() {
+            let listener = EgressProbeListener::open(address(6)).await.unwrap();
+            let probe = listener.probe();
+            drop(listener);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                observe(probe).await,
+                EgressObservation {
+                    tcp: Unknown,
+                    udp: Unknown
+                }
+            );
+        }
     }
 }

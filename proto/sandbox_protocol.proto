@@ -86,6 +86,7 @@ message RequestEnvelope {
     OpenMediation open_mediation = 25;
     AcceptNetwork accept_network = 26;
     ReadProcessEvents read_process_events = 27;
+    ObserveEgress observe_egress = 28;
   }
 }
 message ResponseEnvelope {
@@ -108,6 +109,7 @@ message ResponseEnvelope {
     NetworkConnected network_connected = 25;
     Error error = 26;
     ProcessEvents process_events = 27;
+    EgressObserved egress_observed = 28;
   }
 }
 // Read-only image-policy discovery, permitted before attachment.
@@ -133,18 +135,7 @@ message Attach {
 // Supervisor or transport loss must never relax enforcement or open an
 // unmediated egress path; supervisor-dependent operations fail closed.
 // A backend may terminate, pause, or keep a disconnected workload contained.
-message Confirm {
-  // Asks the runtime to measure, before the first launch, whether its network
-  // enforces the workload's egress policy. The result is backend audit
-  // evidence; a runtime that predates this field reports none.
-  EgressProbe egress_probe = 1;
-}
-// Two IP:port addresses of the supervisor. The workload's egress policy allows
-// only the first.
-message EgressProbe {
-  string allowed_address = 1;
-  string forbidden_address = 2;
-}
+message Confirm {}
 // Begin workload execution with the policy admitted by Attach and Confirm.
 // For a prepared restore, complete restoration here and return the restored
 // main process rather than starting a duplicate. Restoration may immediately
@@ -212,6 +203,18 @@ message ReadProcessEvents {
   bool wait = 2;
 }
 
+// Read-only: try two supervisor ports once from the workload's network, over TCP
+// and UDP. The workload's network policy allows only the first, so an answer
+// from the second shows that nothing enforces the policy. Send this only to a
+// runtime advertising openshell.sandbox.egress-observation, after Confirm and
+// before StartAgent.
+message ObserveEgress {
+  // IP:port that the policy allows. Its answer shows that the path works.
+  string allowed_address = 1;
+  // IP:port that the policy must block.
+  string forbidden_address = 2;
+}
+
 // No image policy is yaml absent with invalid=false. invalid=true reports an
 // unreadable or invalid image policy; it must not be treated as missing.
 message ImagePolicy {
@@ -248,6 +251,23 @@ message ExecStarted {
   bool pty = 2;
 }
 message Resized {}
+// What ObserveEgress saw over each protocol. Either one can be UNKNOWN on a
+// healthy network, for example TCP behind a service-mesh proxy.
+message EgressObserved {
+  EgressPath tcp = 1;
+  EgressPath udp = 2;
+}
+enum EgressPath {
+  EGRESS_PATH_UNSPECIFIED = 0;
+  // The allowed port did not answer, so nothing follows about the other.
+  EGRESS_PATH_UNKNOWN = 1;
+  // Only the allowed port answered.
+  EGRESS_PATH_SILENT = 2;
+  // The allowed port answered, and the network refused the forbidden one.
+  EGRESS_PATH_REFUSED = 3;
+  // The forbidden port answered.
+  EGRESS_PATH_OPEN = 4;
+}
 // lost counts events after the requested sequence that the runtime no longer
 // retains.
 message ProcessEvents {

@@ -3215,6 +3215,45 @@ async fn dedicated_warm_claim_persists_credentials_without_projecting_or_replaci
 }
 
 #[tokio::test]
+async fn dedicated_warm_claim_needs_the_egress_probe_policies() {
+    let paths = egress_probe_policies("openshell").map(|policy| {
+        let name = policy.metadata.name.unwrap();
+        format!("/apis/networking.k8s.io/v1/namespaces/openshell/networkpolicies/{name}")
+    });
+    for changed in [false, true] {
+        let state = Arc::new(Mutex::new(State::default()));
+        let mut driver = dedicated_fixture(state.clone());
+        driver.config.sandbox_runtime.boundary_port = 5502;
+        let request = request();
+        let prepared = driver.prepare_warm_runtime(&request).await.unwrap();
+        let (api, object, record) = claim_object(&driver, &prepared.resource).await;
+        for path in &paths {
+            let mut state = state.lock().unwrap();
+            if changed {
+                state.objects.get_mut(path).unwrap()["spec"]["policyTypes"] = json!([]);
+            } else {
+                state.objects.remove(path).unwrap();
+            }
+        }
+        let sandbox = claiming_sandbox(&request, "logical-dedicated");
+        let claimed = driver
+            .claim_warm_object(&sandbox, &api, &object, &record, prepared.registration)
+            .await;
+        let state = state.lock().unwrap();
+        if changed {
+            assert!(matches!(
+                claimed,
+                Err(KubernetesDriverError::Precondition(_))
+            ));
+            assert!(state.activated.is_empty());
+        } else {
+            assert!(claimed.unwrap());
+            assert!(paths.iter().all(|path| state.objects.contains_key(path)));
+        }
+    }
+}
+
+#[tokio::test]
 async fn dedicated_warm_suspension_deletes_physical_supervisor_before_forgetting_generation() {
     let state = Arc::new(Mutex::new(State::default()));
     let driver = dedicated_fixture(state.clone());

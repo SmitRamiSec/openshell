@@ -294,7 +294,7 @@ struct Args {
     /// This Pod's own IP. Set by a compute driver that relies on the cluster
     /// network to block workload egress: the workload then starts only if its
     /// Pod cannot reach a port here that its policy must block.
-    #[arg(long, env = openshell_core::sandbox_env::EGRESS_PROBE_IP)]
+    #[arg(long)]
     egress_probe_ip: Option<std::net::IpAddr>,
 
     /// Driver-selected AAAA handling for mediated policy DNS.
@@ -1210,21 +1210,17 @@ fn supervisor_resource_attributes(
 /// workload's exact status separately.
 fn supervisor_exit(result: Result<i32>) -> Result<i32> {
     use openshell_core::driver_utils::{
-        SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED, SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED,
+        NetworkPolicyRefusal, SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED,
     };
+    use openshell_supervisor::egress_policy::NetworkPolicyRefused;
+    if let Err(error) = &result
+        && let Some(NetworkPolicyRefused(refusal)) = error.downcast_ref()
+    {
+        return Ok(refusal.exit_status());
+    }
     match result {
-        Ok(
-            SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED
-            | SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED,
-        ) => Ok(1),
-        Err(error)
-            if error
-                .downcast_ref::<openshell_supervisor::NetworkPolicyNotEnforced>()
-                .is_some() =>
-        {
-            error!(%error, "Refusing to start the workload");
-            Ok(SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED)
-        }
+        Ok(status) if NetworkPolicyRefusal::from_exit_status(status).is_some() => Ok(1),
+        Ok(SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED) => Ok(1),
         Err(error)
             if error
                 .downcast_ref::<openshell_supervisor::WorkspaceValidationFailed>()
@@ -1407,18 +1403,18 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unenforced_network_policy_exits_with_its_reserved_status() {
-        use openshell_core::driver_utils::SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED;
-        let error = miette::Report::new(openshell_supervisor::NetworkPolicyNotEnforced);
-        assert_eq!(
-            supervisor_exit(Err(error)).expect("reserved exit status"),
-            SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED
-        );
-        // A workload's own exit with the reserved status is not a refusal.
-        assert_eq!(
-            supervisor_exit(Ok(SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED)).unwrap(),
-            1
-        );
+    fn only_a_network_policy_refusal_exits_with_its_reserved_status() {
+        use openshell_core::driver_utils::NetworkPolicyRefusal;
+        use openshell_supervisor::egress_policy::NetworkPolicyRefused;
+        for refusal in NetworkPolicyRefusal::ALL {
+            let error = miette::Report::new(NetworkPolicyRefused(refusal));
+            assert_eq!(
+                supervisor_exit(Err(error)).expect("reserved exit status"),
+                refusal.exit_status()
+            );
+            // A workload's own exit with the reserved status is not a refusal.
+            assert_eq!(supervisor_exit(Ok(refusal.exit_status())).unwrap(), 1);
+        }
     }
 
     #[test]

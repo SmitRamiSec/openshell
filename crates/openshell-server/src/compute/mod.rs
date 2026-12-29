@@ -9293,11 +9293,11 @@ pub fn apply_configuration_readiness(sandbox: &mut Sandbox) {
 fn driver_snapshot_reports_startup_failure(incoming: &DriverSandbox) -> bool {
     incoming.status.as_ref().is_some_and(|status| {
         status.conditions.iter().any(|condition| {
-            matches!(
-                condition.reason.as_str(),
-                "WorkspaceInitFailed"
-                    | openshell_core::driver_utils::CONDITION_NETWORK_POLICY_NOT_ENFORCED
-            ) && condition.status.eq_ignore_ascii_case("false")
+            let refused = openshell_core::driver_utils::NetworkPolicyRefusal::ALL
+                .iter()
+                .any(|refusal| refusal.reason() == condition.reason);
+            (condition.reason == "WorkspaceInitFailed" || refused)
+                && condition.status.eq_ignore_ascii_case("false")
         })
     })
 }
@@ -16819,7 +16819,12 @@ mod tests {
         ]
         .into_iter()
         .flat_map(|phases| {
-            ["WorkspaceInitFailed", "NetworkPolicyNotEnforced"].map(|reason| (phases, reason))
+            [
+                "WorkspaceInitFailed",
+                "NetworkPolicyNotEnforced",
+                "NetworkPolicyUnverified",
+            ]
+            .map(|reason| (phases, reason))
         }) {
             let driver = ControlledDriver::new();
             let mut failed = ready_driver_sandbox("sb-seed", "sandbox-seed");

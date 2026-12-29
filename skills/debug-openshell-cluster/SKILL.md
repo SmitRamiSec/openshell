@@ -659,7 +659,7 @@ Keep the agent's configured sandbox group. See
 [Sandbox User Identity](https://docs.nvidia.com/openshell/latest/how-it-works/sandboxes/runtimes#sandbox-user-identity).
 
 If the reason is `NetworkPolicyNotEnforced`, the workload Pod reached supervisor
-port 5504, which no egress rule allows. Check that the CNI enforces
+port 5505, which no egress rule allows. Check that the CNI enforces
 NetworkPolicy (on Amazon EKS, `enableNetworkPolicy`), then look for another
 policy that allows this egress:
 
@@ -667,10 +667,14 @@ policy that allows this egress:
 kubectl -n <sandbox-namespace> get networkpolicy
 ```
 
-Create the sandbox again, or stop and start an existing one. If the supervisor
-logs `Workload egress NetworkPolicy could not be verified`, the sandbox still
-started. A service mesh, or a supervisor and sandbox runtime from different
-releases, can cause this; verify enforcement by hand.
+If the reason is `NetworkPolicyUnverified`, read the end of the supervisor Pod's
+log. `sandbox runtime does not advertise` means that the supervisor and sandbox
+runtime images are from different releases. `Unknown` for a protocol means that
+the workload Pod did not reach port 5504, which its policy allows. Check node
+firewalls for TCP and UDP ports 5504 and 5505. In a service mesh, only UDP gives
+a result.
+
+After the fix, create the sandbox again, or stop and start an existing one.
 
 If Kubernetes rejects `app.kubernetes.io/version` on a resource or certgen hook,
 inspect the rendered label and chart app version. Charts normalize SemVer build
@@ -1453,7 +1457,7 @@ kubectl -n <sandbox-namespace> get sandbox <sandbox-name> -o jsonpath='{.spec.te
 The Kubernetes driver creates a sandbox workload Pod and a separate, directly
 managed supervisor Pod. The cluster CNI must enforce ingress and egress
 Kubernetes NetworkPolicy in every sandbox namespace; the Kubernetes API cannot
-attest enforcement, so dedicated supervisors measure workload egress before each
+attest enforcement, so dedicated supervisors check workload egress before each
 start. Run sandboxes only in a trusted namespace
 where tenants cannot create Pods, copy OpenShell role labels, or read the
 bootstrap Secret.

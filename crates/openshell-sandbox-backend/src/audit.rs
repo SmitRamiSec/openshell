@@ -3,19 +3,15 @@
 
 //! Validation of the built-in Linux backend's audit evidence.
 
-use crate::boundary_protocol::NativeLinuxSandboxAuditEvidence;
 use openshell_isolation_interface::contract::BackendError;
 
 /// Validate the built-in Linux backend's measured enforcement state.
-pub fn validate_native_linux_audit(
-    evidence: &serde_json::Value,
-) -> Result<NativeLinuxSandboxAuditEvidence, BackendError> {
-    let audit: NativeLinuxSandboxAuditEvidence =
+pub fn validate_native_linux_audit(evidence: &serde_json::Value) -> Result<(), BackendError> {
+    let audit: crate::boundary_protocol::NativeLinuxSandboxAuditEvidence =
         serde_json::from_value(evidence.clone()).map_err(|error| {
             BackendError::Confirm(format!("decode Linux sandbox audit evidence: {error}"))
         })?;
-    audit.validate()?;
-    Ok(audit)
+    audit.validate()
 }
 
 #[cfg(test)]

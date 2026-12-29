@@ -109,7 +109,7 @@ impl NetworkPeer {
         }
         let kind = match envelope.request {
             Request::Attach { .. } => "attach",
-            Request::Confirm { .. } => "confirm",
+            Request::Confirm => "confirm",
             Request::AcceptNetwork => "accept",
             _ => panic!("unexpected network fixture request"),
         };
@@ -140,7 +140,7 @@ impl NetworkPeer {
                     }
                 }
             }
-            Request::Confirm { .. } => {
+            Request::Confirm => {
                 assert!(self.attached.load(Ordering::Acquire));
                 *self.state.active.lock().unwrap() = Some(self.connection);
                 Response::Confirmed {
@@ -352,10 +352,7 @@ impl Fixture {
                 })
                 .await
                 .unwrap();
-            client
-                .call_idempotent(Request::Confirm { egress_probe: None })
-                .await
-                .unwrap();
+            client.call_idempotent(Request::Confirm).await.unwrap();
         })
         .await
         .expect("fixture must attach and confirm");

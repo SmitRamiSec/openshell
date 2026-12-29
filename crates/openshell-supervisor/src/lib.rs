@@ -22,6 +22,7 @@ pub mod app_listener;
 pub mod backend_setup;
 mod config_runtime;
 mod denial_aggregator;
+pub mod egress_policy;
 mod endpoint_status;
 mod mechanistic_mapper;
 pub mod metrics;
@@ -84,68 +85,6 @@ pub(crate) use openshell_ocsf::ctx::ctx as ocsf_ctx;
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 #[error("{0}")]
 pub struct WorkspaceValidationFailed(String);
-
-/// The workload's Pod network reached a port that its egress policy must block.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
-#[error(
-    "{}",
-    openshell_core::driver_utils::NETWORK_POLICY_NOT_ENFORCED_MESSAGE
-)]
-pub struct NetworkPolicyNotEnforced;
-
-/// Record the egress measurement and refuse the launch only when the policy is
-/// known not to be enforced. A service mesh can make a healthy cluster
-/// unmeasurable, so an inconclusive result is a finding, not a failure.
-fn require_enforced_egress_policy(
-    evidence: openshell_sandbox_backend::egress_probe::EgressPolicyEvidence,
-) -> std::result::Result<(), NetworkPolicyNotEnforced> {
-    use openshell_sandbox_backend::egress_probe::EgressPolicyEvidence;
-    let (severity, status, state, message) = match evidence {
-        EgressPolicyEvidence::Enforced => (
-            SeverityId::Informational,
-            StatusId::Success,
-            StateId::Enabled,
-            "Workload egress NetworkPolicy is enforced",
-        ),
-        EgressPolicyEvidence::NotEnforced => (
-            SeverityId::High,
-            StatusId::Failure,
-            StateId::Disabled,
-            "Workload egress NetworkPolicy is not enforced; refusing to start the workload",
-        ),
-        EgressPolicyEvidence::Inconclusive => (
-            SeverityId::Medium,
-            StatusId::Unknown,
-            StateId::Unknown,
-            "Workload egress NetworkPolicy could not be verified",
-        ),
-    };
-    ocsf_emit!(
-        ConfigStateChangeBuilder::new(ocsf_ctx())
-            .severity(severity)
-            .status(status)
-            .state(state, "workload_egress_network_policy")
-            .message(message)
-            .build()
-    );
-    if evidence == EgressPolicyEvidence::Enforced {
-        return Ok(());
-    }
-    ocsf_emit!(
-        DetectionFindingBuilder::new(ocsf_ctx())
-            .activity(ActivityId::Open)
-            .severity(severity)
-            .confidence(ConfidenceId::High)
-            .is_alert(evidence == EgressPolicyEvidence::NotEnforced)
-            .finding_info(FindingInfo::new("workload-egress-network-policy", message))
-            .message(message)
-            .build()
-    );
-    if evidence == EgressPolicyEvidence::NotEnforced {
-        return Err(NetworkPolicyNotEnforced);
-    }
-    Ok(())
-}
 
 /// Convert an agent start failure into a report.
 ///
@@ -1470,7 +1409,6 @@ pub async fn run_sandbox_instance(
                 attach_request_timeout,
                 takeover,
                 supervisor_recovery_timeout_secs,
-                egress_probe_ip,
             },
             policy.clone(),
             openshell_isolation_interface::AgentSpec {
@@ -1566,8 +1504,9 @@ pub async fn run_sandbox_instance(
             .instrument(tracing::info_span!(parent: &startup, "supervisor.boundary.confirm"))
             .await
             .map_err(|error| miette::miette!(error.to_string()))?;
-        if let Some(evidence) = ready.egress_policy() {
-            require_enforced_egress_policy(evidence)?;
+        // A replacement that adopts a running workload is not launching one.
+        if let Some(pod_ip) = egress_probe_ip.filter(|_| !adopts_running_agent) {
+            egress_policy::require_enforced(&ready, pod_ip).await?;
         }
         info!(backend = %backend_name, "Isolation boundary enforcement confirmed");
         Ok::<_, miette::Report>(ready)
@@ -5109,14 +5048,6 @@ mod tests {
         std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o777))
             .expect("writable permissions");
         assert!(prepare_network_proxy_tls_dir(Some(writable)).is_err());
-    }
-
-    #[test]
-    fn only_a_measured_open_egress_refuses_the_launch() {
-        use openshell_sandbox_backend::egress_probe::EgressPolicyEvidence;
-        assert!(require_enforced_egress_policy(EgressPolicyEvidence::NotEnforced).is_err());
-        assert!(require_enforced_egress_policy(EgressPolicyEvidence::Enforced).is_ok());
-        assert!(require_enforced_egress_policy(EgressPolicyEvidence::Inconclusive).is_ok());
     }
 
     #[cfg(unix)]

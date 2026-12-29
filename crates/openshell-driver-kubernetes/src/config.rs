@@ -258,6 +258,10 @@ pub struct KubernetesSandboxRuntimeConfig {
     /// TCP port of the Sandbox Protocol listener: the workload boundary for
     /// supervisor-initiated sandboxes, the supervisor for runtime-initiated ones.
     pub boundary_port: u16,
+    /// Metrics port of dedicated supervisors, injected by the gateway so that
+    /// port conflicts are found before any sandbox starts.
+    #[serde(skip)]
+    pub supervisor_metrics_port: Option<u16>,
 }
 
 impl Default for KubernetesSandboxRuntimeConfig {
@@ -265,6 +269,7 @@ impl Default for KubernetesSandboxRuntimeConfig {
         Self {
             boundary_port: 5500,
             app_listener: KubernetesAppListenerConfig::default(),
+            supervisor_metrics_port: None,
         }
     }
 }
@@ -1027,12 +1032,23 @@ impl KubernetesComputeConfig {
                 {
                     return Err("dedicated supervisors reserve port 5501 for readiness; choose another sandbox_runtime.boundary_port".into());
                 }
-                let app_listener = &self.sandbox_runtime.app_listener.common;
-                if self.sandbox_runtime.boundary_port == crate::sandbox_runtime::EGRESS_PROBE_PORT
-                    || (app_listener.enabled
-                        && app_listener.port == crate::sandbox_runtime::EGRESS_PROBE_PORT)
-                {
-                    return Err("dedicated supervisors reserve port 5504 to check NetworkPolicy enforcement; choose another sandbox_runtime.boundary_port or supervisor.app_listener.port".into());
+                let runtime = &self.sandbox_runtime;
+                let app_listener = &runtime.app_listener.common;
+                for (setting, port) in [
+                    ("sandbox_runtime.boundary_port", Some(runtime.boundary_port)),
+                    (
+                        "supervisor.app_listener.port",
+                        app_listener.enabled.then_some(app_listener.port),
+                    ),
+                    ("supervisor.metrics", runtime.supervisor_metrics_port),
+                ] {
+                    if let Some(port) = port
+                        && crate::sandbox_runtime::EGRESS_PROBE_PORTS.contains(&port)
+                    {
+                        return Err(format!(
+                            "dedicated supervisors reserve port {port} to check NetworkPolicy enforcement; choose another port for {setting}"
+                        ));
+                    }
                 }
                 Ok(())
             }
@@ -1760,28 +1776,44 @@ mod tests {
     fn dedicated_boundary_cannot_use_readiness_port() {
         let mut config = KubernetesComputeConfig::default();
         assert!(config.validate_configuration().is_ok());
-        for port in [
-            crate::sandbox_runtime::CONTROL_HEALTH_PORT,
-            crate::sandbox_runtime::EGRESS_PROBE_PORT,
-        ] {
-            config.sandbox_runtime.boundary_port = port;
-            assert!(
-                config
-                    .validate_configuration()
-                    .unwrap_err()
-                    .contains(&port.to_string())
-            );
-        }
-
-        config.sandbox_runtime.boundary_port = 5500;
-        config.sandbox_runtime.app_listener.common.enabled = true;
-        config.sandbox_runtime.app_listener.common.port = crate::sandbox_runtime::EGRESS_PROBE_PORT;
+        config.sandbox_runtime.boundary_port = crate::sandbox_runtime::CONTROL_HEALTH_PORT;
         assert!(
             config
-                .validate_supervisor_topology()
+                .validate_configuration()
                 .unwrap_err()
-                .contains("5504")
+                .contains("5501")
         );
+    }
+
+    #[test]
+    fn dedicated_supervisors_reserve_the_egress_probe_ports() {
+        type Set = fn(&mut KubernetesSandboxRuntimeConfig, u16);
+        let settings: [(&str, Set); 3] = [
+            ("boundary_port", |runtime, port| {
+                runtime.boundary_port = port;
+            }),
+            ("app_listener", |runtime, port| {
+                runtime.app_listener.common.enabled = true;
+                runtime.app_listener.common.port = port;
+            }),
+            ("supervisor.metrics", |runtime, port| {
+                runtime.supervisor_metrics_port = Some(port);
+            }),
+        ];
+        for (setting, set) in settings {
+            for port in crate::sandbox_runtime::EGRESS_PROBE_PORTS {
+                let mut config = KubernetesComputeConfig::default();
+                set(&mut config.sandbox_runtime, port);
+                let error = config.validate_supervisor_topology().unwrap_err();
+                assert!(
+                    error.contains(setting) && error.contains(&port.to_string()),
+                    "{error}"
+                );
+            }
+            let mut config = KubernetesComputeConfig::default();
+            set(&mut config.sandbox_runtime, 9191);
+            assert_eq!(config.validate_supervisor_topology(), Ok(()));
+        }
     }
 
     #[test]

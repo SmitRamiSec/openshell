@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::egress_probe::{EgressObservation, EgressProbe};
 use openshell_core::SandboxSessionId;
 use openshell_core::policy::{
     FilesystemPolicy, LandlockCompatibility, LandlockPolicy, NetworkMode, NetworkPolicy,
@@ -126,10 +127,6 @@ pub struct NativeLinuxSandboxAuditEvidence {
     /// binding cannot be changed from sandbox credentials, and accepted
     /// sockets inherit it. Native local `accept` depends on this property.
     pub socket_loopback_confinement: bool,
-    /// Whether the network enforces the workload's egress policy. Absent when
-    /// the supervisor did not ask or the runtime predates the measurement.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub egress_policy: Option<crate::egress_probe::EgressPolicyEvidence>,
 }
 
 impl NativeLinuxSandboxAuditEvidence {
@@ -287,22 +284,6 @@ pub enum SandboxTransport {
 }
 
 impl SandboxTransport {
-    /// The supervisor port that the runtime dials, when it dials over TCP.
-    #[must_use]
-    pub fn runtime_initiated_port(&self) -> Option<u16> {
-        match self {
-            Self::RuntimeInitiatedTcp { listen_address, .. } => Some(listen_address.port()),
-            Self::RuntimeInitiatedRouted { authority, .. } => {
-                authority.rsplit_once(':')?.1.parse().ok()
-            }
-            Self::Unix { .. }
-            | Self::Tcp { .. }
-            | Self::Vsock { .. }
-            | Self::RuntimeInitiatedUnix { .. }
-            | Self::RuntimeInitiatedVsock { .. } => None,
-        }
-    }
-
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
             Self::Unix { socket_path } | Self::RuntimeInitiatedUnix { socket_path } => {
@@ -855,11 +836,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supervisor_recovery_timeout_secs: Option<u32>,
     },
-    Confirm {
-        /// Measure the workload's egress policy before the first launch.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        egress_probe: Option<crate::egress_probe::EgressProbe>,
-    },
+    Confirm,
     StartAgent {
         sandbox_id: String,
         spec: AgentSpecWire,
@@ -915,6 +892,11 @@ pub enum Request {
         after_sequence: Option<u64>,
         wait: bool,
     },
+    /// Try the supervisor's egress probe ports once from the workload's
+    /// network.
+    ObserveEgress {
+        probe: EgressProbe,
+    },
 }
 
 impl Request {
@@ -925,7 +907,7 @@ impl Request {
         matches!(
             self,
             Self::Attach { .. }
-                | Self::Confirm { .. }
+                | Self::Confirm
                 | Self::StartAgent { .. }
                 | Self::UpdateProviderEnvironment { .. }
                 | Self::Exec { .. }
@@ -955,10 +937,7 @@ impl fmt::Debug for Request {
                     supervisor_recovery_timeout_secs,
                 )
                 .finish(),
-            Self::Confirm { egress_probe } => formatter
-                .debug_struct("Confirm")
-                .field("egress_probe", egress_probe)
-                .finish(),
+            Self::Confirm => formatter.write_str("Confirm"),
             Self::StartAgent {
                 sandbox_id,
                 spec,
@@ -1039,6 +1018,10 @@ impl fmt::Debug for Request {
                 .field("after_sequence", after_sequence)
                 .field("wait", wait)
                 .finish(),
+            Self::ObserveEgress { probe } => formatter
+                .debug_struct("ObserveEgress")
+                .field("probe", probe)
+                .finish(),
         }
     }
 }
@@ -1108,6 +1091,9 @@ pub enum Response {
         events: Vec<ProcessEventWire>,
         /// Events after the requested sequence that are no longer retained.
         lost: u64,
+    },
+    EgressObserved {
+        observation: EgressObservation,
     },
 }
 
@@ -1700,7 +1686,6 @@ mod tests {
             tcp_allow_round_trip: true,
             tcp_deny_round_trip: true,
             socket_loopback_confinement: true,
-            egress_policy: None,
         }
     }
 
@@ -1887,37 +1872,8 @@ mod tests {
     }
 
     #[test]
-    fn every_transport_a_kubernetes_supervisor_accepts_names_its_control_port() {
-        for (transport, port) in [
-            (
-                SandboxTransport::RuntimeInitiatedTcp {
-                    authority: "os-supervisor-1.openshell.svc:5500".into(),
-                    listen_address: "0.0.0.0:5500".parse().unwrap(),
-                },
-                Some(5500),
-            ),
-            // Warm runtimes use the routed transport with a dedicated supervisor.
-            (
-                SandboxTransport::RuntimeInitiatedRouted {
-                    authority: "os-supervisor-1.openshell.svc:5500".into(),
-                    route: "route".into(),
-                },
-                Some(5500),
-            ),
-            (
-                SandboxTransport::RuntimeInitiatedUnix {
-                    socket_path: "/run/control.sock".into(),
-                },
-                None,
-            ),
-        ] {
-            assert_eq!(transport.runtime_initiated_port(), port, "{transport:?}");
-        }
-    }
-
-    #[test]
     fn non_exec_requests_have_no_deadline() {
-        let envelope = RequestEnvelope::new(Request::Confirm { egress_probe: None }).unwrap();
+        let envelope = RequestEnvelope::new(Request::Confirm).unwrap();
         assert!(envelope.exec_admission_deadline_unix_ms.is_none());
         let encoded = serde_json::to_value(&envelope).unwrap();
         assert!(encoded.get("exec_admission_deadline_unix_ms").is_none());

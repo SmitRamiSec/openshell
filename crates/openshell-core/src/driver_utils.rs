@@ -102,18 +102,58 @@ pub const WORKSPACE_VALIDATION_ERROR_CONTEXT: &str = "image workspace validation
 pub const WORKSPACE_VALIDATION_FAILED_MESSAGE: &str =
     "OCI WorkingDir is not usable by the sandbox identity";
 
-/// Ready-condition reason when the network does not enforce the workload's
-/// egress policy, so the sandbox must not start.
-pub const CONDITION_NETWORK_POLICY_NOT_ENFORCED: &str = "NetworkPolicyNotEnforced";
+/// Why a supervisor refuses to start a workload whose egress policy the
+/// network does not provably enforce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkPolicyRefusal {
+    /// The workload Pod reached a port that its policy must block.
+    NotEnforced,
+    /// The check gave no clear answer.
+    Unverified,
+}
 
-/// Supervisor exit status reserved for an unenforced workload egress policy.
-///
-/// The Kubernetes driver translates it into
-/// [`CONDITION_NETWORK_POLICY_NOT_ENFORCED`].
-pub const SUPERVISOR_EXIT_NETWORK_POLICY_NOT_ENFORCED: i32 = 79;
+impl NetworkPolicyRefusal {
+    pub const ALL: [Self; 2] = [Self::NotEnforced, Self::Unverified];
 
-/// Driver condition message for [`CONDITION_NETWORK_POLICY_NOT_ENFORCED`].
-pub const NETWORK_POLICY_NOT_ENFORCED_MESSAGE: &str = "The workload Pod reached a port that its NetworkPolicy must block. Enable NetworkPolicy enforcement in the cluster CNI, or remove a policy that allows this egress, then retry";
+    /// Ready-condition reason.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NotEnforced => "NetworkPolicyNotEnforced",
+            Self::Unverified => "NetworkPolicyUnverified",
+        }
+    }
+
+    /// Ready-condition message. Fixed text, because supervisor output may
+    /// contain secrets.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotEnforced => {
+                "The workload Pod reached a port that its NetworkPolicy must block. Enable NetworkPolicy enforcement in the cluster CNI, or remove a policy that allows this egress, then retry"
+            }
+            Self::Unverified => {
+                "OpenShell could not check that the cluster enforces the workload Pod's NetworkPolicy. The supervisor Pod's log has the cause"
+            }
+        }
+    }
+
+    /// Supervisor exit status reserved for this refusal.
+    #[must_use]
+    pub const fn exit_status(self) -> i32 {
+        match self {
+            Self::NotEnforced => 79,
+            Self::Unverified => 80,
+        }
+    }
+
+    #[must_use]
+    pub fn from_exit_status(status: i32) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|refusal| refusal.exit_status() == status)
+    }
+}
 
 /// Ready-condition reason when a container was terminated by an external signal.
 ///

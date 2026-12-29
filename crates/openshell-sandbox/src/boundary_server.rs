@@ -53,7 +53,6 @@ mod linux {
         isolation_backend_server::{IsolationBackend, IsolationBackendServer},
         open_boundary_response::LaunchOutcome,
     };
-    use openshell_sandbox_backend::egress_probe::{EgressPolicyEvidence, EgressProbe};
     #[cfg(test)]
     use openshell_sandbox_backend::isolation_protocol::{chunk_data, data_chunk};
     use openshell_sandbox_backend::mediation::{
@@ -2430,7 +2429,7 @@ mod linux {
             _ => (None, None, None),
         };
         let is_attach = supervisor_instance_id.is_some();
-        let is_confirm = matches!(&request.request, Request::Confirm { .. });
+        let is_confirm = matches!(&request.request, Request::Confirm);
         // A recovery deadline outside the bounds is refused before the attach
         // can touch the boundary: recovery is always bounded.
         let recovery_offer = match recovery_offer {
@@ -2646,8 +2645,6 @@ mod linux {
         /// control process may replay it after reconnecting, but may not change
         /// any launch input or start a second workload.
         started_agent: Mutex<Option<StartedAgent>>,
-        /// Measured once, before the first launch.
-        egress_policy: Mutex<Option<EgressPolicyEvidence>>,
         next_exec_id: AtomicU64,
         mediation_active: tokio::sync::Mutex<()>,
         next_mediation_stream_id: AtomicU64,
@@ -2970,7 +2967,6 @@ mod linux {
                 next_recovery_id: AtomicU64::new(1),
                 attached_policy: Mutex::new(None),
                 started_agent: Mutex::new(None),
-                egress_policy: Mutex::new(None),
                 next_exec_id: AtomicU64::new(1),
                 mediation_active: tokio::sync::Mutex::new(()),
                 next_mediation_stream_id: AtomicU64::new(1),
@@ -3055,13 +3051,15 @@ mod linux {
         ) -> Result<bool, String> {
             match request {
                 Request::Attach { .. } | Request::DiscoverPolicy => Ok(true),
-                Request::Confirm { .. } => self
+                Request::Confirm => self
                     .connections
                     .require_attached(principal)
                     .map(|()| true)
                     .map_err(|error| error.to_string()),
-                // Waiting reads status and may block for the process lifetime.
-                Request::Wait { .. } | Request::ReadProcessEvents { .. } => self
+                // These read state and may block, some for the process lifetime.
+                Request::Wait { .. }
+                | Request::ReadProcessEvents { .. }
+                | Request::ObserveEgress { .. } => self
                     .connections
                     .require_active(principal)
                     .map(|()| true)
@@ -3547,7 +3545,7 @@ mod linux {
                     supervisor_takeover,
                     ..
                 } => self.attach(*policy, supervisor_takeover.is_some()),
-                Request::Confirm { egress_probe } => self.confirm(egress_probe),
+                Request::Confirm => self.confirm(),
                 Request::StartAgent {
                     sandbox_id,
                     spec,
@@ -3592,6 +3590,11 @@ mod linux {
                     );
                     Response::ProcessEvents { events, lost }
                 }
+                Request::ObserveEgress { probe } => Response::EgressObserved {
+                    observation: self
+                        .process_runtime
+                        .block_on(openshell_sandbox_backend::egress_probe::observe(probe)),
+                },
                 Request::Signal { process_id, signal } => self.signal(&process_id, signal),
                 Request::Terminate { process_id } => self.terminate(&process_id),
                 Request::Resize {
@@ -3943,14 +3946,7 @@ mod linux {
             }
         }
 
-        fn confirm(&self, egress_probe: Option<EgressProbe>) -> Response {
-            // Measuring can wait out the CNI for seconds, so it must not hold
-            // the state lock. The admission lock keeps the state from changing.
-            let launching = matches!(&*lock(&self.state), RuntimeState::Bound(_));
-            if let Some(probe) = egress_probe.filter(|_| launching) {
-                let evidence = self.process_runtime.block_on(probe.measure());
-                *lock(&self.egress_policy) = Some(evidence);
-            }
+        fn confirm(&self) -> Response {
             let mut state = lock(&self.state);
             match &*state {
                 RuntimeState::Bound(prepared) => {
@@ -4024,7 +4020,6 @@ mod linux {
                 tcp_allow_round_trip: self.qualification.tcp_allow_round_trip,
                 tcp_deny_round_trip: self.qualification.tcp_deny_round_trip,
                 socket_loopback_confinement: self.qualification.socket_loopback_confinement,
-                egress_policy: *lock(&self.egress_policy),
             };
             // The boundary reports mechanism evidence; the authenticated host
             // backend validates it before constructing a ConfirmedBoundary.
@@ -6691,13 +6686,8 @@ mod linux {
                             Response::Attached { .. }
                         ));
                         assert!(matches!(
-                            exchange_request(
-                                channel.clone(),
-                                &handle,
-                                Request::Confirm { egress_probe: None },
-                                &token
-                            )
-                            .await,
+                            exchange_request(channel.clone(), &handle, Request::Confirm, &token)
+                                .await,
                             Response::Confirmed { .. }
                         ));
                         let start = Request::StartAgent {
@@ -8801,7 +8791,7 @@ mod linux {
                 boundary.attach(policy.clone(), false),
                 Response::Attached { .. }
             ));
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             let start = || {
                 boundary.start_agent(
                     "sandbox-reconnect".to_string(),
@@ -8897,7 +8887,7 @@ mod linux {
                 boundary.attach(policy.clone(), false),
                 Response::Attached { .. }
             ));
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             assert_eq!(
                 start(),
                 Response::Started {
@@ -9219,7 +9209,7 @@ mod linux {
             boundary
                 .commit_attach(&first, launch_owner, None, None)
                 .expect("attach launch owner");
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             boundary
                 .commit_confirm(&first)
                 .expect("confirm launch owner");
@@ -9329,7 +9319,7 @@ mod linux {
 
             // Confirmation promotes the replacement and resumes the same
             // workload process; nothing was launched again.
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             boundary
                 .commit_confirm(&candidate)
                 .expect("confirm takeover");
@@ -9593,11 +9583,7 @@ mod linux {
                     Response::Attached { .. }
                 ));
                 assert!(matches!(
-                    serve_request(
-                        &boundary,
-                        &principal,
-                        Request::Confirm { egress_probe: None }
-                    ),
+                    serve_request(&boundary, &principal, Request::Confirm),
                     Response::Confirmed { .. }
                 ));
                 boundary.transport_disconnected(principal.connection_id());
@@ -9609,52 +9595,6 @@ mod linux {
                 ));
             }
             assert!(lock(&boundary.recovery_offers).is_empty());
-        }
-
-        /// A reconnecting supervisor replays its confirmation. Measuring again
-        /// then would stall a running workload's supervision for nothing.
-        #[test]
-        fn confirm_measures_egress_only_before_the_boundary_is_confirmed() {
-            let process_runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("test process runtime");
-            let _entered = process_runtime.enter();
-            let boundary = takeover_test_runtime(
-                &TestGateway::new(),
-                "sandbox-egress",
-                "generation-egress",
-                &process_runtime,
-            );
-            let control = std::net::TcpListener::bind("127.0.0.1:0").expect("control listener");
-            let closed = std::net::TcpListener::bind("127.0.0.1:0")
-                .and_then(|listener| listener.local_addr())
-                .expect("closed port");
-            let measured = |allowed| {
-                let response = boundary.confirm(Some(EgressProbe {
-                    allowed,
-                    forbidden: closed,
-                }));
-                let Response::Confirmed { confirmation } = response else {
-                    panic!("expected a confirmation, got {response:?}");
-                };
-                serde_json::from_value::<NativeLinuxSandboxAuditEvidence>(
-                    confirmation.backend_audit,
-                )
-                .expect("audit evidence")
-                .egress_policy
-            };
-
-            assert!(matches!(
-                boundary.attach(takeover_test_policy(), false),
-                Response::Attached { .. }
-            ));
-            assert_eq!(
-                measured(control.local_addr().expect("control address")),
-                Some(EgressPolicyEvidence::Enforced)
-            );
-            // An unreachable control port would now measure as inconclusive.
-            assert_eq!(measured(closed), Some(EgressPolicyEvidence::Enforced));
         }
 
         /// A recovery deadline outside the accepted bounds is refused before
@@ -9760,7 +9700,7 @@ mod linux {
             boundary
                 .commit_attach(&old, owner, None, None)
                 .expect("attach");
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             boundary.commit_confirm(&old).expect("confirm");
             let Response::Started { process_id, .. } = boundary.start_agent(
                 SANDBOX.to_string(),
@@ -9844,10 +9784,7 @@ mod linux {
             let promoting = boundary.clone();
             let promoting_candidate = candidate.clone();
             let promotion = std::thread::spawn(move || {
-                assert!(matches!(
-                    promoting.confirm(None),
-                    Response::Confirmed { .. }
-                ));
+                assert!(matches!(promoting.confirm(), Response::Confirmed { .. }));
                 promoted_tx
                     .send(promoting.commit_confirm(&promoting_candidate))
                     .expect("report promotion");
@@ -9969,7 +9906,7 @@ mod linux {
                 boundary
                     .commit_attach(&old, test_supervisor_instance_id(), None, None)
                     .expect("attach");
-                assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+                assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
                 boundary.commit_confirm(&old).expect("confirm");
 
                 let (session, mut queued) = MainSession::inert_with_input();
@@ -10043,7 +9980,7 @@ mod linux {
                 boundary
                     .commit_attach(&candidate, replacement, Some(&grant), None)
                     .expect("stage takeover");
-                assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+                assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
                 let (promoted_tx, promoted) = std::sync::mpsc::channel();
                 let promoting = boundary.clone();
                 let promoting_candidate = candidate.clone();
@@ -10174,7 +10111,7 @@ mod linux {
             boundary
                 .commit_attach(&old, test_supervisor_instance_id(), None, None)
                 .expect("attach owner");
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             boundary.commit_confirm(&old).expect("confirm owner");
             let replacement = test_supervisor_instance_id();
             let candidate = principal(2);
@@ -10392,7 +10329,7 @@ mod linux {
             boundary
                 .commit_attach(&owner, test_supervisor_instance_id(), None, None)
                 .expect("attach owner");
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             boundary.commit_confirm(&owner).expect("confirm owner");
             let Response::Started { process_id, .. } = boundary.start_agent(
                 SANDBOX.to_string(),
@@ -10551,7 +10488,7 @@ mod linux {
             boundary
                 .commit_attach(&owner, supervisor_instance_id, None, None)
                 .expect("attach owner");
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             boundary.commit_confirm(&owner).expect("confirm owner");
 
             // The workload's descendant leaves the root's process group via
@@ -10722,7 +10659,7 @@ mod linux {
                 boundary
                     .commit_attach(&old, test_supervisor_instance_id(), None, None)
                     .expect("attach owner");
-                assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+                assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
                 boundary.commit_confirm(&old).expect("confirm owner");
                 let Response::Started { process_id, .. } = boundary.start_agent(
                     SANDBOX.to_string(),
@@ -10784,7 +10721,7 @@ mod linux {
                     std::thread::sleep(Duration::from_millis(200));
                     lost_tx.send(disconnect).expect("hand over disconnect");
                 }));
-                assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+                assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
                 boundary.commit_confirm(&candidate).expect("promotion");
                 lost.recv_timeout(Duration::from_secs(10))
                     .expect("promotion ran the hook")
@@ -10932,7 +10869,7 @@ mod linux {
                 boundary.attach(wire_policy.clone(), false),
                 Response::Attached { .. }
             ));
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             assert_eq!(
                 boundary.start_agent(
                     "sandbox-retained".to_string(),
@@ -11032,7 +10969,7 @@ mod linux {
                 boundary.attach(wire_policy, false),
                 Response::Attached { .. }
             ));
-            assert!(matches!(boundary.confirm(None), Response::Confirmed { .. }));
+            assert!(matches!(boundary.confirm(), Response::Confirmed { .. }));
             assert_eq!(
                 boundary.start_agent(
                     "sandbox-retained".to_string(),

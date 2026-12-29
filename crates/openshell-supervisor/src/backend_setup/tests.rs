@@ -204,7 +204,6 @@ impl TestSetup {
             attach_request_timeout: std::time::Duration::from_mins(5),
             takeover: None,
             supervisor_recovery_timeout_secs: None,
-            egress_probe_ip: None,
         }
     }
 }
@@ -341,7 +340,7 @@ impl PreparedBackend for TestLaunch {
                             },
                         }
                     }
-                    Request::Confirm { .. } => {
+                    Request::Confirm => {
                         observed.record("confirm");
                         if observed.deny_confirmation.load(Ordering::SeqCst) {
                             return Err(BackendError::Unsupported(

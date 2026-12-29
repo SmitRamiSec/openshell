@@ -8,6 +8,7 @@
 
 use crate::{
     boundary_protocol::{self as w, FrameError},
+    egress_probe::{EgressObservation, EgressPath, EgressProbe},
     proto as p,
 };
 use openshell_isolation_interface::contract as c;
@@ -61,6 +62,7 @@ enumeration!(w::NetworkModeWire, p::NetworkMode, {Block, Proxy, Allow});
 enumeration!(w::LandlockCompatibilityWire, p::LandlockCompatibility, {BestEffort, HardRequirement});
 enumeration!(w::RuntimeHelperWire, p::RuntimeHelper, { Sftp });
 enumeration!(w::ProcessKindWire, p::ProcessKind, {Main, Exec});
+enumeration!(EgressPath, p::EgressPath, {Unknown, Silent, Refused, Open});
 enumeration!(w::BoundaryErrorKind, p::BoundaryErrorKind, {Invalid, Denied, Unavailable, Terminated, Process, Unsupported});
 enumeration!(c::TcpOpenDenial, p::TcpOpenDenial, {PolicyDenied, IdentityUnavailable, InvalidDestination, ResourceExhausted, MediationUnavailable});
 enumeration!(c::DnsTransport, p::DnsTransport, {Udp, Tcp});
@@ -521,12 +523,7 @@ impl WireMessage for w::RequestEnvelope {
                     }
                 }),
             }),
-            W::Confirm { egress_probe } => P::Confirm(p::Confirm {
-                egress_probe: egress_probe.map(|probe| p::EgressProbe {
-                    allowed_address: probe.allowed.to_string(),
-                    forbidden_address: probe.forbidden.to_string(),
-                }),
-            }),
+            W::Confirm => P::Confirm(p::Confirm {}),
             W::StartAgent {
                 sandbox_id,
                 spec,
@@ -598,6 +595,10 @@ impl WireMessage for w::RequestEnvelope {
                 after_sequence: *after_sequence,
                 wait: *wait,
             }),
+            W::ObserveEgress { probe } => P::ObserveEgress(p::ObserveEgress {
+                allowed_address: probe.allowed.to_string(),
+                forbidden_address: probe.forbidden.to_string(),
+            }),
         };
         Ok(p::RequestEnvelope {
             request_id: self.request_id.clone(),
@@ -619,17 +620,7 @@ impl WireMessage for w::RequestEnvelope {
                     .map(whole_seconds)
                     .transpose()?,
             },
-            P::Confirm(v) => W::Confirm {
-                egress_probe: v
-                    .egress_probe
-                    .map(|probe| {
-                        Ok::<_, FrameError>(crate::egress_probe::EgressProbe {
-                            allowed: parse(&probe.allowed_address)?,
-                            forbidden: parse(&probe.forbidden_address)?,
-                        })
-                    })
-                    .transpose()?,
-            },
+            P::Confirm(_) => W::Confirm,
             P::StartAgent(v) => W::StartAgent {
                 sandbox_id: v.sandbox_id,
                 spec: w::AgentSpecWire::from_proto(required(v.spec)?)?,
@@ -679,6 +670,12 @@ impl WireMessage for w::RequestEnvelope {
             P::ReadProcessEvents(v) => W::ReadProcessEvents {
                 after_sequence: v.after_sequence,
                 wait: v.wait,
+            },
+            P::ObserveEgress(v) => W::ObserveEgress {
+                probe: EgressProbe {
+                    allowed: parse(&v.allowed_address)?,
+                    forbidden: parse(&v.forbidden_address)?,
+                },
             },
         };
         // The server derives a fingerprint from decoded typed fields. Clients
@@ -772,6 +769,10 @@ impl WireMessage for w::ResponseEnvelope {
                     .collect::<Result<_, _>>()?,
                 lost: *lost,
             }),
+            W::EgressObserved { observation } => P::EgressObserved(p::EgressObserved {
+                tcp: observation.tcp.to_proto()? as i32,
+                udp: observation.udp.to_proto()? as i32,
+            }),
         };
         Ok(p::ResponseEnvelope {
             request_id: self.request_id.clone(),
@@ -842,6 +843,12 @@ impl WireMessage for w::ResponseEnvelope {
                     .map(w::ProcessEventWire::from_proto)
                     .collect::<Result<_, _>>()?,
                 lost: v.lost,
+            },
+            P::EgressObserved(v) => W::EgressObserved {
+                observation: EgressObservation {
+                    tcp: EgressPath::from_proto(enum_value(v.tcp)?)?,
+                    udp: EgressPath::from_proto(enum_value(v.udp)?)?,
+                },
             },
         };
         Ok(Self {
@@ -1065,20 +1072,39 @@ mod tests {
     }
 
     #[test]
-    fn confirm_round_trips_its_egress_probe() {
-        for egress_probe in [
-            None,
-            Some(crate::egress_probe::EgressProbe {
-                allowed: "10.0.0.7:5500".parse().unwrap(),
-                forbidden: "[fd00::7]:5504".parse().unwrap(),
-            }),
-        ] {
-            let request =
-                w::RequestEnvelope::new(w::Request::Confirm { egress_probe }).expect("envelope");
-            let decoded = w::RequestEnvelope::from_proto(request.to_proto().expect("encode"))
-                .expect("decode");
-            assert!(decoded.request == request.request);
-        }
+    fn egress_observation_round_trips() {
+        let request = w::RequestEnvelope::new(w::Request::ObserveEgress {
+            probe: EgressProbe {
+                allowed: "10.0.0.7:5504".parse().unwrap(),
+                forbidden: "[fd00::7]:5505".parse().unwrap(),
+            },
+        })
+        .unwrap();
+        let decoded = w::RequestEnvelope::from_proto(request.to_proto().unwrap()).unwrap();
+        assert!(decoded.request == request.request);
+
+        let response = w::ResponseEnvelope {
+            request_id: request.request_id,
+            response: w::Response::EgressObserved {
+                observation: EgressObservation {
+                    tcp: EgressPath::Unknown,
+                    udp: EgressPath::Open,
+                },
+            },
+        };
+        let proto = response.to_proto().unwrap();
+        assert_eq!(
+            w::ResponseEnvelope::from_proto(proto.clone()).unwrap(),
+            response
+        );
+        // A path this side does not know must not read as a blocked one.
+        let mut unknown = proto;
+        let Some(p::response_envelope::Response::EgressObserved(observed)) = &mut unknown.response
+        else {
+            panic!("expected an egress observation");
+        };
+        observed.udp = 0;
+        assert!(w::ResponseEnvelope::from_proto(unknown).is_err());
     }
 
     #[test]
