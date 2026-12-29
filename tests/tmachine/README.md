@@ -24,9 +24,9 @@ A test VM uses a read-only distro disk and up to two writable qcow2 overlays:
 
 `tmachine-envs.<name>` produces `environment.json`, which references the distro, ordered layers and image archives in the Nix store. Plain `ubuntu` and `fedora` select only the distro and boot layers. An installer can add features to a compatible environment. Nix validates the combination and exposes the additions and merged install hooks in `tmachine-envs.<name>.installers.<installer>`. IPv4 and IPv6 HA share the same PostgreSQL additions.
 
-At launch, `scripts/assemble.py` prepares a temporary directory on the host:
+`setup` leaves the layers separate. When `install` or `test` starts, tmachine creates a temporary directory on the host and runs `scripts/assemble.py` there. The helper appends the installer’s file layers to the environment’s list and packs them into one archive. The guest extracts that archive on first boot, before any Ansible playbook runs.
 
-1. Verify the environment manifest against the configured fingerprint and link the distro disk, kernel, initrd and root arguments.
+1. Check that `environment.json` matches the configured manifest digest. This catches a stale or mismatched `--environment-dir` before combining it with installer additions. Link the distro disk, kernel, initrd and root arguments.
 2. Combine environment and installer layers in order into `layers.tar`, then add missing directories and SELinux relabel rules.
 3. Pack any selected images into `inputs.ext4`. QEMU attaches it read-only as `/dev/vdb`. `tmachine-inputs.service` mounts it at `/mnt/tmachine-inputs` and bind-mounts `k3s-airgap-images/` where k3s imports images.
 4. Record the distro digests, archive digest and a digest of the image paths and contents in `identity`.

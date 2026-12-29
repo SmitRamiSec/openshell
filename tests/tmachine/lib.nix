@@ -236,7 +236,7 @@ rec {
           installer:
           removeAttrs installer [ "features" ]
           // {
-            hasFeatures = installer.features or [ ] != [ ];
+            has_features = installer.features or [ ] != [ ];
           }
         ) installers;
         inherit testsuites;
