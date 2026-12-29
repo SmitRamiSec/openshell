@@ -5,6 +5,8 @@
 //! `host:port` a protocol and enforcement per path, and for the WebSocket
 //! protocols.
 
+use std::collections::BTreeMap;
+
 use openshell_policy_cedar::{
     AnalysisWarning, CedarEngine, CedarEngineError, Decision, HttpRequestInput, L7Enforcement,
     L7Protocol,
@@ -913,6 +915,81 @@ fn an_http_permit_does_not_allow_websocket_messages() {
             Some(vec!["ws".to_string()]),
             "{condition}"
         );
+    }
+}
+
+#[test]
+fn an_http_permit_opts_in_to_websocket_traffic_only_by_allowing_its_method() {
+    let ws = r#"context.path == "/none""#;
+    let with_format = |method: &str| HttpRequestInput {
+        query: BTreeMap::from([("format".to_string(), vec!["WEBSOCKET_TEXT".to_string()])]),
+        ..websocket(method)
+    };
+    // `WEBSOCKET_TEXT` is a string the request supplies, or a method the
+    // permit leaves out, so neither the handshake nor a message may use it.
+    for condition in [
+        r#"context.query.hasTag("format")
+            && context.query.getTag("format") == "WEBSOCKET_TEXT""#,
+        r#"context.query.hasTag("format")
+            && ["WEBSOCKET_TEXT"].contains(context.query.getTag("format"))"#,
+        r#"context.method != "WEBSOCKET_TEXT" || context.path == "/ws""#,
+        r#"!(context.method == "WEBSOCKET_TEXT" && context.path == "/other")"#,
+        r#"!(["WEBSOCKET_TEXT"].contains(context.method) && context.path == "/other")"#,
+    ] {
+        let engine = engine(&rest_and_websocket(condition, ws));
+        for method in ["GET", "WEBSOCKET_TEXT"] {
+            assert_eq!(
+                allowed_by(&engine, &with_format(method)),
+                None,
+                "{condition}: {method}"
+            );
+        }
+        // The permit still allows the ordinary HTTP it was written for.
+        assert_eq!(
+            allowed_by(
+                &engine,
+                &HttpRequestInput {
+                    endpoint_path: "/**".to_string(),
+                    ..with_format("GET")
+                }
+            ),
+            Some(vec!["rest".to_string()]),
+            "{condition}"
+        );
+    }
+    // An `unless` clause that names the method leaves it out too.
+    let engine = engine(&format!(
+        "{}{}",
+        rest_and_websocket("false", ws),
+        r#"
+@path("/**")
+permit (principal, action == Sandbox::Action::"HttpRequest",
+        resource == Sandbox::NetworkEndpoint::"api.example.com:443")
+unless { context.method == "WEBSOCKET_TEXT" && context.path == "/other" };
+"#
+    ));
+    for method in ["GET", "WEBSOCKET_TEXT"] {
+        assert_eq!(allowed_by(&engine, &websocket(method)), None, "{method}");
+    }
+}
+
+#[test]
+fn an_http_permit_can_allow_the_websocket_method_in_any_direct_comparison() {
+    for condition in [
+        r#""WEBSOCKET_TEXT" == context.method"#,
+        r#"!(context.method != "WEBSOCKET_TEXT")"#,
+        r#"context.path == "/other"
+            || (context.path == "/ws" && context.method == "WEBSOCKET_TEXT")"#,
+        r#"if context.method == "WEBSOCKET_TEXT" then context.path == "/ws" else false"#,
+        r#"if context.method != "WEBSOCKET_TEXT" then false else context.path == "/ws""#,
+    ] {
+        let engine = engine(&rest_and_websocket(condition, r#"context.path == "/none""#));
+        assert_eq!(
+            allowed_by(&engine, &websocket("WEBSOCKET_TEXT")),
+            Some(vec!["rest".to_string()]),
+            "{condition}"
+        );
+        assert_eq!(allowed_by(&engine, &websocket("GET")), None, "{condition}");
     }
 }
 

@@ -302,9 +302,11 @@ Its Lean specification and proofs are in `ai-openshell/cedar-spec`.
   decides the request's transport, and the protocol declared for a permit's
   path decides the permit's. A WebSocket permit applies to ordinary HTTP only
   if it tests `resource.protocol`; any other permit applies to WebSocket
-  traffic only if it tests `resource.protocol` or names `WEBSOCKET_TEXT` in
-  conditions that can hold for it. This matches YAML, where an allow rule
-  applies only to its endpoint's protocol. Forbids always apply.
+  traffic only if it tests `resource.protocol` or compares `context.method`
+  with `WEBSOCKET_TEXT` to allow it. The same string compared with another
+  value, such as a query parameter, or used to leave the method out does not
+  count. This matches YAML, where an allow rule applies only to its endpoint's
+  protocol. Forbids always apply.
 - For a request the relay parsed as GraphQL (`HttpRequestInput::graphql_request`,
   the Rego `is_object(request.graphql)`) on a `graphql` or
   `websocket-graphql` path, permits attached to other paths of the endpoint

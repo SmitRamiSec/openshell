@@ -385,7 +385,7 @@ On a `@protocol("websocket")` endpoint, the upgrade is a `GET` request, and each
 A WebSocket upgrade and an ordinary `GET` have the same `method` and `path`, so OpenShell keeps their permits apart:
 
 - A permit for a WebSocket path never allows ordinary HTTP, unless it tests `resource.protocol`.
-- Any other permit never allows a WebSocket upgrade or message, unless it tests `resource.protocol` or allows the `WEBSOCKET_TEXT` method by name.
+- Any other permit never allows a WebSocket upgrade or message, unless it tests `resource.protocol` or allows the `WEBSOCKET_TEXT` method by name, as in `context.method == "WEBSOCKET_TEXT"` or `["GET", "WEBSOCKET_TEXT"].contains(context.method)`.
 
 A permit is for a WebSocket path when a deciding policy declares `@protocol("websocket")` or `@protocol("websocket-graphql")` for its `@path`. Forbids always apply to both. To write one permit for both, test the protocol:
 

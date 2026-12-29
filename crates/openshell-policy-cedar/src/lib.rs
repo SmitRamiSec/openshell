@@ -724,7 +724,8 @@ impl CedarEngine {
     /// `websocket-graphql` path. A permit attached to a WebSocket path is
     /// left out for ordinary HTTP unless it tests `resource.protocol`, and
     /// any other permit is left out for WebSocket traffic unless it tests
-    /// `resource.protocol` or names the `WEBSOCKET_TEXT` method. The same
+    /// `resource.protocol` or compares `context.method` with
+    /// `WEBSOCKET_TEXT` to allow it. The same
     /// `GET` could otherwise use the grant of a transport it does not use.
     ///
     /// A request the proxy parsed as GraphQL (`graphql_request`) on a

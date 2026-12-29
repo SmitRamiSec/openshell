@@ -679,9 +679,9 @@ pub struct HttpPermit {
     pub(crate) protocol: L7Protocol,
     /// It tests `resource.protocol`, so its conditions choose the transport.
     pub(crate) tests_protocol: bool,
-    /// It names the `WEBSOCKET_TEXT` method and can hold for it, so it means
-    /// to apply to WebSocket traffic.
-    pub(crate) names_websocket_text: bool,
+    /// It allows the `WEBSOCKET_TEXT` method by name, so it means to apply to
+    /// WebSocket traffic.
+    pub(crate) allows_websocket_text: bool,
 }
 
 impl HttpPermit {
@@ -690,13 +690,13 @@ impl HttpPermit {
     ///
     /// A handshake and an ordinary `GET` look alike to a policy, so a permit
     /// attached to one transport applies to the other only when it says so.
-    /// The two directions differ: naming `WEBSOCKET_TEXT` opts an HTTP permit
+    /// The two directions differ: allowing `WEBSOCKET_TEXT` opts an HTTP permit
     /// in to WebSocket traffic, but says nothing about ordinary HTTP on a
     /// WebSocket permit, which has to name it for its own messages.
     pub(crate) fn applies_to_transport(&self, websocket: bool) -> bool {
         self.tests_protocol
             || self.protocol.is_websocket() == websocket
-            || (websocket && self.names_websocket_text)
+            || (websocket && self.allows_websocket_text)
     }
 }
 
@@ -1085,8 +1085,7 @@ impl Collector {
                     // for the path.
                     protocol: protocol.unwrap_or_default(),
                     tests_protocol,
-                    names_websocket_text: names_string(conditions, WEBSOCKET_TEXT_METHOD)
-                        && conditions_truth(json, WEBSOCKET_TEXT_METHOD) != MessageTruth::False,
+                    allows_websocket_text: allows_method_by_name(json, WEBSOCKET_TEXT_METHOD),
                 },
             );
             if protocol.is_none() {
@@ -1816,34 +1815,96 @@ fn permits_method_without_graphql(json: &Value, method: &str) -> bool {
     conditions_truth(json, method).satisfiable_without_graphql()
 }
 
-/// Evaluates the policy's `when` and `unless` conditions in [`MessageTruth`]
-/// for a request with `method`.
-fn conditions_truth(json: &Value, method: &str) -> MessageTruth {
-    let conditions = json
-        .get("conditions")
+/// The body of each `when` and `unless` clause of a policy, with whether the
+/// policy requires it to hold, which a `when` clause does.
+fn condition_bodies(json: &Value) -> impl Iterator<Item = (&Value, bool)> {
+    json.get("conditions")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    conditions
-        .iter()
-        .fold(MessageTruth::True, |truth, condition| {
-            let body = condition.get("body").unwrap_or(&Value::Null);
-            let body = message_truth(body, method);
-            truth.and(
-                if condition.get("kind").and_then(Value::as_str) == Some("unless") {
-                    body.not()
-                } else {
-                    body
-                },
+        .into_iter()
+        .flatten()
+        .map(|condition| {
+            (
+                condition.get("body").unwrap_or(&Value::Null),
+                condition.get("kind").and_then(Value::as_str) != Some("unless"),
             )
         })
 }
 
-/// Returns whether `literal` is written as a string within `expr`.
-fn names_string(expr: &Value, literal: &str) -> bool {
-    any_field(expr, |name, value| {
-        name == "Value" && value.as_str() == Some(literal)
+/// Evaluates the policy's `when` and `unless` conditions in [`MessageTruth`]
+/// for a request with `method`.
+fn conditions_truth(json: &Value, method: &str) -> MessageTruth {
+    condition_bodies(json).fold(MessageTruth::True, |truth, (body, required)| {
+        let body = message_truth(body, method);
+        truth.and(if required { body } else { body.not() })
     })
+}
+
+/// Returns whether the policy's conditions can hold for `method` and compare
+/// `context.method` with it in order to allow it.
+///
+/// The same string compared with anything else, such as a query value the
+/// request supplies, says nothing about the method. Neither does a comparison
+/// that leaves the method out, such as `context.method != "..."`.
+fn allows_method_by_name(json: &Value, method: &str) -> bool {
+    conditions_truth(json, method) != MessageTruth::False
+        && condition_bodies(json).any(|(body, required)| selects_method(body, method, required))
+}
+
+/// Returns whether some comparison of `context.method` with the literal
+/// `method` within `expr` helps `expr` to be `outcome`.
+///
+/// Follows only the operators that combine conditions, so a comparison used
+/// in any other way does not count.
+fn selects_method(expr: &Value, method: &str, outcome: bool) -> bool {
+    let Some((name, value)) = expr.as_object().and_then(|fields| fields.iter().next()) else {
+        return false;
+    };
+    let operand = |field: &str, outcome: bool| {
+        value
+            .get(field)
+            .is_some_and(|operand| selects_method(operand, method, outcome))
+    };
+    let is_literal = |node: &Value| string_literal(node) == Some(method);
+    match name.as_str() {
+        "&&" | "||" => operand("left", outcome) || operand("right", outcome),
+        "!" => operand("arg", !outcome),
+        // Either branch can produce the outcome, so the condition may select
+        // the method by holding or by not holding.
+        "if-then-else" => {
+            operand("if", true)
+                || operand("if", false)
+                || operand("then", outcome)
+                || operand("else", outcome)
+        }
+        "==" | "!=" => {
+            let compares =
+                value
+                    .get("left")
+                    .zip(value.get("right"))
+                    .is_some_and(|(left, right)| {
+                        (is_method(left) && is_literal(right))
+                            || (is_literal(left) && is_method(right))
+                    });
+            compares && outcome == (name == "==")
+        }
+        "contains" => {
+            outcome
+                && value.get("right").is_some_and(is_method)
+                && value
+                    .get("left")
+                    .and_then(|left| left.get("Set"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|elements| elements.iter().any(is_literal))
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `node` reads `context.method`.
+fn is_method(node: &Value) -> bool {
+    node.get(".")
+        .and_then(context_attr)
+        .is_some_and(|attr| attr == context_fields::METHOD)
 }
 
 /// The string of a `Value` literal node.
@@ -1863,11 +1924,6 @@ fn message_truth(expr: &Value, method: &str) -> MessageTruth {
         node.get("left")
             .zip(node.get("right"))
             .map(|(left, right)| (message_truth(left, method), message_truth(right, method)))
-    };
-    let is_method = |node: &Value| {
-        node.get(".")
-            .and_then(context_attr)
-            .is_some_and(|attr| attr == context_fields::METHOD)
     };
     match name.as_str() {
         "Value" => match value {
