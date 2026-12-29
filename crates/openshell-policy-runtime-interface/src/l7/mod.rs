@@ -1763,6 +1763,8 @@ pub fn l7_request_policy_input(
         "exec": {
             "path": ctx.binary_path,
             "ancestors": ctx.ancestors,
+        },
+        "diagnostics": {
             "cmdline_paths": ctx.cmdline_paths,
         },
         "request": {
