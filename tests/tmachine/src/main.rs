@@ -23,8 +23,10 @@ enum Command {
     /// Print the environment's directory, from TMACHINE_RESOLVE_ENVIRONMENT.
     Setup { environment: String },
     Install {
-        /// The environment directory printed by `setup`. Installer features
-        /// are resolved separately at launch.
+        /// The environment's boot files: `rootfs.qcow2`, `vmlinuz`, `initrd`,
+        /// `root-args`, `layers.tar`, `identity` and optional `inputs.ext4`. Without it, tmachine runs the program
+        /// named by TMACHINE_RESOLVE_ENVIRONMENT with the environment's name
+        /// and uses the directory it prints.
         #[arg(long, value_name = "DIR")]
         environment_dir: Option<PathBuf>,
         environment: String,
@@ -54,7 +56,8 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Setup { environment } => {
             config.environment(&environment)?;
-            println!("{}", EnvironmentDisk::setup(&environment).await?.display());
+            let disk = EnvironmentDisk::resolve(&environment, None).await?;
+            println!("{}", disk.path().display());
         }
         Command::Install {
             environment_dir,
@@ -63,10 +66,9 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             let environment = config.environment(&environment)?;
             let installer = config.installer(&installer)?;
-            let (env_disk, environment) =
-                EnvironmentDisk::prepare(environment, installer, environment_dir.as_deref())
-                    .await?;
-            install(&env_disk, &environment, installer).await?;
+            let env_disk =
+                EnvironmentDisk::resolve(&environment.name, environment_dir.as_deref()).await?;
+            install(&env_disk, environment, installer).await?;
         }
         Command::Test {
             environment_dir,
@@ -77,10 +79,9 @@ async fn run(cli: Cli) -> Result<()> {
             let environment = config.environment(&environment)?;
             let installer = config.installer(&installer)?;
             let testsuite = config.testsuite(&testsuite)?;
-            let (env_disk, environment) =
-                EnvironmentDisk::prepare(environment, installer, environment_dir.as_deref())
-                    .await?;
-            test(&env_disk, &environment, installer, testsuite).await?;
+            let env_disk =
+                EnvironmentDisk::resolve(&environment.name, environment_dir.as_deref()).await?;
+            test(&env_disk, environment, installer, testsuite).await?;
         }
     }
 

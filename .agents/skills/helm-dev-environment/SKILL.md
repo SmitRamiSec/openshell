@@ -92,7 +92,7 @@ four shared hosts, scales gateways from one to two to three, and verifies that
 each gateway receives established sessions. It rolls the gateway Deployment
 with active local and peer relays, checks that terminating gateways wait for
 those streams, and verifies unchanged workload PIDs and data-plane Pod UIDs.
-It runs in the E2E matrix on the `k3s-session-migration` tmachine installer,
+The E2E matrix pairs `k3s-session-migration` with `ubuntu-k3s-postgres`,
 which provides the external PostgreSQL fixture.
 
 ### Gateway metrics
@@ -240,7 +240,7 @@ and in-memory state:
 ```shell
 nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
   --suite destructive/kubernetes-shared-supervisor \
-  --environment ubuntu-k3s --installer k3s-shared-supervisor-ha
+  --environment ubuntu-k3s-postgres --installer k3s-shared-supervisor-ha
 ```
 
 The rendered gateway configuration and supervisor Pod template do not

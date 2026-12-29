@@ -19,9 +19,6 @@ pub struct Environment {
     /// Also names the flake attribute `tmachine-envs.<name>` that builds
     /// the environment's boot files (see [`crate::EnvironmentDisk`]).
     pub name: String,
-    /// Reject a stale `--environment-dir` before applying installer additions
-    /// that Nix validated against the configured environment.
-    pub fingerprint: String,
     /// Optional install-time Ansible hook for environment fixtures built from
     /// the commit under test (e.g., `middleware-http-hooks`).
     #[serde(default)]
@@ -40,7 +37,6 @@ pub struct Playbooks {
 #[derive(Clone, Deserialize)]
 pub struct Installer {
     pub name: String,
-    pub has_features: bool,
     #[serde(flatten)]
     pub hook: Playbooks,
 }

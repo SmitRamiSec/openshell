@@ -20,20 +20,6 @@ let
 in
 {
   inherit archive;
-  # The package builder below still needs a bootable disk inside Nix.
-  # Ordinary sessions assemble the selected pieces in a temporary directory.
-  launch = pkgs.writeShellApplication {
-    name = "tmachine-assemble";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.e2fsprogs
-      pkgs.libarchive
-      pkgs.python3
-    ];
-    text = ''
-      exec python3 ${./scripts/assemble.py} ${./scripts/finish-layers.py} "$@"
-    '';
-  };
   mkBootFiles =
     {
       name,

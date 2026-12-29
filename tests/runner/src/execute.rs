@@ -196,9 +196,8 @@ async fn provision(
 ) -> Result<Session> {
     let environment = config.environment(environment)?;
     let installer = config.installer(installer)?;
-    let (env_disk, environment) =
-        EnvironmentDisk::prepare(environment, installer, environment_dir).await?;
-    Session::up(&env_disk, &environment, installer).await
+    let env_disk = EnvironmentDisk::resolve(&environment.name, environment_dir).await?;
+    Session::up(&env_disk, environment, installer).await
 }
 
 /// Create the results directory, and remove an earlier run's results so they

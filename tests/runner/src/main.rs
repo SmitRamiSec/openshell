@@ -70,8 +70,9 @@ struct RunArgs {
     /// The tmachine environment to boot, e.g. `ubuntu-k3s`.
     #[arg(long)]
     environment: String,
-    /// Environment directory printed by `tmachine setup`. The wrapper
-    /// resolves installer features separately at launch.
+    /// The environment's boot files. Without it, the program named by
+    /// TMACHINE_RESOLVE_ENVIRONMENT prints them (the `nix run
+    /// .#openshell-test-runner` wrapper sets it).
     #[arg(long, value_name = "DIR")]
     environment_dir: Option<PathBuf>,
     /// The tmachine installer that installs OpenShell, e.g. `k3s`.

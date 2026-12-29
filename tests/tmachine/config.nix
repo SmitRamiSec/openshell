@@ -71,13 +71,12 @@ let
       tmachine
       testRunnerUnwrapped
       ;
-    inherit (layers) inputFile applyFeature;
+    inherit (layers) mkInputsDisk applyFeature;
   };
   inherit (library) ansible mkEnvironment mkTmachine;
 
   installers = import ./installers.nix {
     inherit
-      features
       pkgs
       guestInputs
       ansible
@@ -163,15 +162,27 @@ let
     )
   ) featureFiles;
 
-  # These fixtures are selected by core's installers. They remain available
-  # to consumers as ordinary environment features.
-  environmentFeatures = removeAttrs features [
-    "postgres"
-    "regcred"
-    "app-listener-tls"
-  ];
+  # Core boot-tests the bases and runs each feature on k3s. Desktop
+  # composes its own environments from the container bases.
   environments =
-    pkgs.lib.mapAttrsToList (name: base: mkEnvironment { inherit name base; }) bases
+    pkgs.lib.mapAttrsToList (name: base: mkEnvironment { inherit name base; }) (
+      removeAttrs bases [ "ubuntu-k3s-autoscaling" ]
+    )
+    ++ [
+      (mkEnvironment {
+        name = "ubuntu-k3s-autoscaling";
+        base = bases.ubuntu-k3s-autoscaling;
+        features = [ features.postgres ];
+      })
+      (mkEnvironment {
+        name = "ubuntu-k3s-ipv6-postgres";
+        base = bases.ubuntu-k3s;
+        features = [
+          features.ipv6
+          features.postgres
+        ];
+      })
+    ]
     ++ pkgs.lib.mapAttrsToList (
       name: feature:
       mkEnvironment {
@@ -179,7 +190,7 @@ let
         base = bases.ubuntu-k3s;
         features = [ feature ];
       }
-    ) environmentFeatures;
+    ) features;
 
   testsuites = [
     {

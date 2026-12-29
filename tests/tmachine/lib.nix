@@ -9,7 +9,7 @@
   qemu,
   images,
   assemble,
-  inputFile,
+  mkInputsDisk,
   applyFeature,
   tmachine,
   testRunnerUnwrapped,
@@ -32,8 +32,8 @@ rec {
   # - install: an optional hook ({ playbooks; inputs; vars; }) run when
   #   OpenShell is installed, merged with the features' hooks.
   #
-  # `disk` is the environment manifest. Nix retains its store references;
-  # the launcher packs them into boot media when they're needed.
+  # `disk` links the distro disk, kernel, initrd and optional image inputs
+  # alongside the ordered files to extract on first boot.
   mkEnvironment =
     {
       name,
@@ -48,21 +48,7 @@ rec {
         runtime = base.runtime or null;
         rootless = base.rootless or false;
       };
-      # Nested features and installers can request the same prerequisite.
-      # Compare the selected implementations, including their install hooks.
-      applied = lib.foldl' (
-        acc: declaration:
-        let
-          feature = applyFeature declaration target;
-          previous = lib.findFirst (other: other.name == feature.name) null acc;
-        in
-        if previous == null then
-          acc ++ [ feature ]
-        else if previous == feature then
-          acc
-        else
-          throw "environment ${name}: conflicting definitions of feature ${feature.name}"
-      ) [ ] (lib.flatten features);
+      applied = map (feature: applyFeature feature target) (lib.flatten features);
       checkFields =
         kind: fields: item:
         let
@@ -125,11 +111,7 @@ rec {
         else
           throw "environment ${name}: two features put different files at ${entry.path} on the inputs disk"
       ) [ ] (base.images or [ ] ++ lib.concatMap (a: a.images or [ ]) applied);
-      parts = {
-        layers = base.layers ++ lib.concatMap (a: a.layers) applied;
-        inputs = lib.listToAttrs (map (entry: lib.nameValuePair entry.path (inputFile entry)) imageList);
-      };
-      manifest = builtins.toJSON (parts // { inherit image; });
+      inputs = if imageList == [ ] then null else mkInputsDisk imageList;
       checkHook = checkFields "install" [
         "playbooks"
         "inputs"
@@ -163,19 +145,12 @@ rec {
     builtins.deepSeq [ helmOwners mergedInstall.inputs ] (
       builtins.deepSeq mergedInstall.vars (
         {
-          inherit name parts;
-          fingerprint = builtins.hashString "sha256" (builtins.unsafeDiscardStringContext manifest);
-          withFeatures =
-            extra:
-            mkEnvironment {
-              inherit name base install;
-              features = features ++ extra;
-            };
-          # Keep manifests referencing local image archives out of Cachix.
-          disk = pkgs.writeTextFile {
+          inherit name;
+          disk = assemble.mkBootFiles {
+            # .github/actions/setup-nix/action.yml excludes this prefix from Cachix.
             name = "tmachine-env-${name}";
-            destination = "/environment.json";
-            text = manifest;
+            inherit image inputs;
+            layers = base.layers ++ lib.concatMap (a: a.layers) applied;
           };
         }
         // lib.optionalAttrs (hooks != [ ]) { install = mergedInstall; }
@@ -190,8 +165,7 @@ rec {
   #   below), which the wrappers build on demand, so a job fetches only the
   #   environment it runs.
   # - installers, testsuites: lists of { name; playbooks; inputs; vars; }
-  #   (`vars` is optional; installers may add `features` and testsuites may
-  #   set `interactive`). Playbooks are
+  #   (`vars` is optional; testsuites may set `interactive`). Playbooks are
   #   store paths. Both maps become Ansible extra-vars: `inputs` are files,
   #   store paths or paths relative to the artifacts directory
   #   (TMACHINE_ARTIFACTS, `<repository root>/artifacts` by default), and a
@@ -209,40 +183,17 @@ rec {
       name ? "tmachine",
     }:
     let
-      lib = pkgs.lib;
-      byName = items: f: lib.listToAttrs (map (item: lib.nameValuePair item.name (f item)) items);
-      # Validate the selected features together, but only retain the added
-      # pieces. For example, IPv4 and IPv6 HA share one PostgreSQL output.
-      additions =
-        env: installer:
-        let
-          combined = env.withFeatures (installer.features or [ ]);
-        in
-        pkgs.writeTextFile {
-          name = "tmachine-env-additions";
-          destination = "/installer.json";
-          text = builtins.toJSON {
-            layers = lib.drop (builtins.length env.parts.layers) combined.parts.layers;
-            inputs = removeAttrs combined.parts.inputs (builtins.attrNames env.parts.inputs);
-            install = combined.install or null;
-          };
-        };
       config = (pkgs.formats.yaml { }).generate "${name}-config.yaml" {
-        environments = map (env: {
-          inherit (env) name fingerprint;
-          install = env.install or null;
-        }) environments;
-        installers = map (
-          installer:
-          removeAttrs installer [ "features" ]
-          // {
-            has_features = installer.features or [ ] != [ ];
-          }
-        ) installers;
-        inherit testsuites;
+        # Only names and install hooks: each environment's files are built on
+        # demand, not pulled in by the config.
+        environments = map (env: removeAttrs env [ "disk" ]) environments;
+        inherit installers testsuites;
       };
 
-      # Resolve an environment manifest or installer additions on demand.
+      # Prints an environment's boot files, for TMACHINE_RESOLVE_ENVIRONMENT:
+      # it builds `${envsAttr}.<environment>` from the checkout's flake.
+      # tmachine runs it when it isn't given --environment-dir; the binary
+      # makes no git or Nix calls itself.
       resolveEnvironment = pkgs.writeShellApplication {
         name = "${name}-resolve-environment";
         runtimeInputs = [ pkgs.git ];
@@ -257,7 +208,6 @@ rec {
         ANSIBLE_CONFIG = "${ansible}/ansible.cfg";
         TMACHINE_CONFIG = "${config}";
         TMACHINE_RESOLVE_ENVIRONMENT = "${resolveEnvironment}/bin/${name}-resolve-environment";
-        TMACHINE_ASSEMBLE = "${assemble.launch}/bin/tmachine-assemble";
       };
       # Inputs default to the checkout's artifacts directory.
       setArtifacts = ''
@@ -305,12 +255,8 @@ rec {
       };
       # Without toolchains: for runs given `--bundle` or `--program`.
       testRunner = mkTestRunner { };
-      environments = byName environments (
-        env:
-        env.disk
-        // {
-          installers = byName installers (additions env);
-        }
+      environments = pkgs.lib.listToAttrs (
+        map (env: pkgs.lib.nameValuePair env.name env.disk) environments
       );
     };
 }

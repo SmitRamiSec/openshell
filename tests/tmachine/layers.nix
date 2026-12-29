@@ -112,15 +112,44 @@ let
         python3 ${./scripts/build-layer.py} --spec "${specFile}" --output "$out"
       '';
 
-  # Compress once per image, independent of its destination and companions.
-  inputFile =
-    image:
-    if image.zstd or false then
-      pkgs.runCommand "tmachine-inputs-image.zst" { nativeBuildInputs = [ pkgs.zstd ]; } ''
-        zstd -T0 -3 -q -c ${image.src} > "$out"
+  # A read-only ext4 inputs disk holding `images`, a list of
+  # `{ path; src; zstd ? false; }`: `src` copied (or zstd-compressed) to `path`
+  # on the disk. Environments get one built from their base's and layers'
+  # images; identical lists share one derivation.
+  mkInputsDisk =
+    images:
+    let
+      stage = image: ''
+        mkdir -p "staging/$(dirname ${lib.escapeShellArg image.path})"
+        ${
+          if image.zstd or false then
+            "zstd -T0 -3 -q -c ${image.src} > staging/${lib.escapeShellArg image.path}"
+          else
+            "cp ${image.src} staging/${lib.escapeShellArg image.path}"
+        }
+        chmod 0644 staging/${lib.escapeShellArg image.path}
+      '';
+    in
+    # .github/actions/setup-nix/action.yml excludes this prefix from Cachix.
+    pkgs.runCommand "tmachine-inputs-disk.ext4"
+      {
+        nativeBuildInputs = [
+          pkgs.e2fsprogs
+          pkgs.zstd
+        ];
+        # For reproducibility use a fixed UUID, hash
+        # seed and time, and the staged files' times pinned too.
+        E2FSPROGS_FAKE_TIME = "315532800";
+      }
       ''
-    else
-      image.src;
+        mkdir -p staging
+        ${lib.concatMapStrings stage images}
+        find staging -exec touch -h -d @315532800 {} +
+        size_mb=$(( $(du -sm staging | cut -f1) + 64 ))
+        mkfs.ext4 -q -F -L TMACHINE_IN \
+          -U 0d3a9f2e-7c41-4f0b-8b6e-2a5c9e1d4f70 -E hash_seed=0d3a9f2e-7c41-4f0b-8b6e-2a5c9e1d4f70 \
+          -d staging "$out" "''${size_mb}M"
+      '';
 
   gatewayOverrideFile = name: body: {
     path = "etc/openshell-test/gateway-overrides.d/${name}.toml";
@@ -195,7 +224,7 @@ in
 {
   inherit
     mkLayer
-    inputFile
+    mkInputsDisk
     homeDirs
     containerFile
     gatewayOverrideFile
