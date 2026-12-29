@@ -652,56 +652,6 @@ mod lifecycle_reconciliation {
         }
     }
 
-    // A warm claim can end its bootstrap before the supervisor refuses the
-    // launch. Suspending the sandbox then would report a stop that nobody
-    // asked for instead of the reason.
-    #[tokio::test]
-    async fn reconciliation_keeps_the_reason_of_a_refused_launch() {
-        let version = SANDBOX_VERSION_V1BETA1;
-        let mut object = restarted_snapshot(version);
-        let annotations = object["metadata"]["annotations"].as_object_mut().unwrap();
-        annotations.remove(ANNOTATION_SANDBOX_RUNTIME_BOOTSTRAPPING);
-        annotations.insert(
-            ANNOTATION_SANDBOX_RUNTIME_WORKLOAD_UID.to_string(),
-            serde_json::json!("workload-uid"),
-        );
-        annotations.insert(
-            ANNOTATION_SANDBOX_RUNTIME_SUPERVISOR_UID.to_string(),
-            serde_json::json!("supervisor-uid"),
-        );
-        let mut steps = vec![
-            listed(version, object.clone()),
-            refreshed(version, object),
-        ];
-        // The fence and the control path are intact.
-        steps.extend(released_restart_dependencies().into_iter().take(4));
-        steps.extend([
-            (
-                http::Method::GET,
-                "/api/v1/namespaces/openshell/pods/sandbox-cr",
-                kube_test_response(
-                    http::StatusCode::OK,
-                    serde_json::json!({
-                        "apiVersion": "v1", "kind": "Pod",
-                        "metadata": {"name": "sandbox-cr", "uid": "workload-uid"}
-                    }),
-                ),
-            ),
-            (
-                http::Method::GET,
-                "/api/v1/namespaces/openshell/pods/os-supervisor-sandbox-1",
-                kube_test_response(
-                    http::StatusCode::OK,
-                    ended_supervisor_pod_json(EGRESS_PROBE_ARGUMENT, 79),
-                ),
-            ),
-        ]);
-        let (driver, steps, _) = read_only_driver(steps);
-        driver.sandbox_api_version.set(version).unwrap();
-        driver.reconcile_sandbox_runtime_resources().await;
-        assert!(steps.lock().unwrap().is_empty());
-    }
-
     #[tokio::test]
     async fn reconciliation_skips_a_busy_restart_and_retries_after_release() {
         let version = SANDBOX_VERSION_V1BETA1;

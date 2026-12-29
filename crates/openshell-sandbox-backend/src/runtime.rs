@@ -41,7 +41,7 @@ use crate::boundary_protocol::{
     SandboxRuntimeDescriptor, SandboxTlsClientConfig, SandboxTransport, SignalWire, decode_frame,
     encode_frame, read_stream_frame, validate_resource_claims, write_stream_frame,
 };
-use crate::egress_probe::{EgressObservation, EgressProbe};
+use crate::egress_probe::EgressObservation;
 use crate::mediation::{self, DnsQueryWire, MediationFrame, MediationFrameKind};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2842,7 +2842,10 @@ impl BoundaryClient {
         Ok(())
     }
 
-    async fn observe_egress(&self, probe: EgressProbe) -> Result<EgressObservation, BackendError> {
+    async fn observe_egress(
+        &self,
+        supervisor_ip: std::net::IpAddr,
+    ) -> Result<EgressObservation, BackendError> {
         if !self
             .backend_supports_egress_observation
             .load(Ordering::Acquire)
@@ -2853,7 +2856,7 @@ impl BoundaryClient {
             )));
         }
         let response = self
-            .call_idempotent(Request::ObserveEgress { probe })
+            .call_idempotent(Request::ObserveEgress { supervisor_ip })
             .await?;
         let Response::EgressObserved { observation } = response else {
             return Err(unexpected_response("egress_observed", &response));
@@ -3251,9 +3254,9 @@ impl ConfirmedBoundary {
     /// request.
     pub async fn observe_egress(
         &self,
-        probe: EgressProbe,
+        supervisor_ip: std::net::IpAddr,
     ) -> Result<EgressObservation, BackendError> {
-        self.boundary.client.observe_egress(probe).await
+        self.boundary.client.observe_egress(supervisor_ip).await
     }
 
     /// Consume confirmation and advance to the sole launch-capable state.
@@ -3666,7 +3669,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn egress_is_observed_only_through_a_runtime_that_serves_it() {
-        let listener = crate::egress_probe::EgressProbeListener::open([127, 69, 17, 20].into())
+        let supervisor_ip = std::net::IpAddr::from([127, 69, 17, 20]);
+        let _listener = crate::egress_probe::EgressProbeListener::open(supervisor_ip)
             .await
             .unwrap();
         let certificate = test_certificate();
@@ -3684,7 +3688,7 @@ mod tests {
             serve_test_grpc(Box::new(stream), "a".repeat(32)).await;
         });
         client.grpc_channel().await.unwrap();
-        let observation = client.observe_egress(listener.probe()).await.unwrap();
+        let observation = client.observe_egress(supervisor_ip).await.unwrap();
         assert_eq!(observation.udp, crate::egress_probe::EgressPath::Open);
         server.abort();
 
@@ -3698,7 +3702,7 @@ mod tests {
         };
         let (client, server) = isolation_control_client(backend, None).await;
         client.grpc_channel().await.unwrap();
-        let result = client.observe_egress(listener.probe()).await;
+        let result = client.observe_egress(supervisor_ip).await;
         assert!(
             matches!(result, Err(BackendError::Unsupported(_))),
             "{result:?}"
@@ -4072,8 +4076,8 @@ mod tests {
                                 kind: crate::boundary_protocol::BoundaryErrorKind::Unavailable,
                                 message: "no pending network request".to_string(),
                             },
-                            Request::ObserveEgress { probe } => Response::EgressObserved {
-                                observation: crate::egress_probe::observe(probe).await,
+                            Request::ObserveEgress { supervisor_ip } => Response::EgressObserved {
+                                observation: crate::egress_probe::observe(supervisor_ip).await,
                             },
                             Request::ReadProcessEvents { .. } => Response::ProcessEvents {
                                 events: Vec::new(),

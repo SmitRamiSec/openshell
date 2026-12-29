@@ -25,8 +25,8 @@ use crate::config::KubernetesControlConnection;
 #[cfg(test)]
 use crate::isolation::BOUNDARY_ROLE_LABEL;
 use crate::isolation::{
-    KubernetesSandboxRuntimeNetworkFence, KubernetesSandboxRuntimeNetworkFenceSpec,
-    boundary_service_role, runtime_control_policy,
+    EGRESS_PROBE_LABEL, KubernetesSandboxRuntimeNetworkFence,
+    KubernetesSandboxRuntimeNetworkFenceSpec, boundary_service_role, runtime_control_policy,
 };
 
 pub const SANDBOX_SECRET_COMPONENT: &str = "sandbox-bootstrap";
@@ -900,6 +900,7 @@ fn common_labels(sandbox_id: &str, component: &str) -> BTreeMap<String, String> 
 fn control_labels(sandbox_id: &str, gateway_id: &str) -> BTreeMap<String, String> {
     let mut labels = common_labels(sandbox_id, "supervisor");
     labels.extend(pair_labels(sandbox_id, "supervisor"));
+    labels.insert(EGRESS_PROBE_LABEL.to_string(), "true".to_string());
     labels.insert(
         "openshell.ai/gateway-id".to_string(),
         gateway_id.to_string(),

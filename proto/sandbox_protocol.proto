@@ -215,16 +215,13 @@ message ReadProcessEvents {
   bool wait = 2;
 }
 
-// Read-only: try two supervisor ports once from the workload's network, over TCP
-// and UDP. The workload's network policy allows only the first, so an answer
-// from the second shows that nothing enforces the policy. Send this only to a
-// runtime advertising openshell.sandbox.egress-observation, after Confirm and
+// Read-only: try ports 5504 and 5505 of the supervisor once from the workload's
+// network, over TCP and UDP. The workload's network policy allows only 5504, so
+// an answer from 5505 shows that nothing enforces the policy. Send this only to
+// a runtime advertising openshell.sandbox.egress-observation, after Confirm and
 // before StartAgent.
 message ObserveEgress {
-  // IP:port that the policy allows. Its answer shows that the path works.
-  string allowed_address = 1;
-  // IP:port that the policy must block.
-  string forbidden_address = 2;
+  string supervisor_ip = 1;
 }
 
 // No image policy is yaml absent with invalid=false. invalid=true reports an

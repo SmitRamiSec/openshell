@@ -8,7 +8,7 @@
 
 use crate::{
     boundary_protocol::{self as w, FrameError},
-    egress_probe::{EgressObservation, EgressPath, EgressProbe},
+    egress_probe::{EgressObservation, EgressPath},
     proto as p,
 };
 use openshell_isolation_interface::contract as c;
@@ -599,9 +599,8 @@ impl WireMessage for w::RequestEnvelope {
                 after_sequence: *after_sequence,
                 wait: *wait,
             }),
-            W::ObserveEgress { probe } => P::ObserveEgress(p::ObserveEgress {
-                allowed_address: probe.allowed.to_string(),
-                forbidden_address: probe.forbidden.to_string(),
+            W::ObserveEgress { supervisor_ip } => P::ObserveEgress(p::ObserveEgress {
+                supervisor_ip: supervisor_ip.to_string(),
             }),
         };
         Ok(p::RequestEnvelope {
@@ -683,10 +682,7 @@ impl WireMessage for w::RequestEnvelope {
                 wait: v.wait,
             },
             P::ObserveEgress(v) => W::ObserveEgress {
-                probe: EgressProbe {
-                    allowed: parse(&v.allowed_address)?,
-                    forbidden: parse(&v.forbidden_address)?,
-                },
+                supervisor_ip: parse(&v.supervisor_ip)?,
             },
         };
         // The server derives a fingerprint from decoded typed fields. Clients
@@ -1094,10 +1090,7 @@ mod tests {
     #[test]
     fn egress_observation_round_trips() {
         let request = w::RequestEnvelope::new(w::Request::ObserveEgress {
-            probe: EgressProbe {
-                allowed: "10.0.0.7:5504".parse().unwrap(),
-                forbidden: "[fd00::7]:5505".parse().unwrap(),
-            },
+            supervisor_ip: "fd00::7".parse().unwrap(),
         })
         .unwrap();
         let decoded = w::RequestEnvelope::from_proto(request.to_proto().unwrap()).unwrap();

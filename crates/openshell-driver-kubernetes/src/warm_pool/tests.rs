@@ -3254,6 +3254,31 @@ async fn dedicated_warm_claim_needs_the_egress_probe_policies() {
 }
 
 #[tokio::test]
+async fn dedicated_warm_claim_refuses_a_spare_that_predates_the_egress_check() {
+    let state = Arc::new(Mutex::new(State::default()));
+    let driver = dedicated_fixture(state.clone());
+    let request = request();
+    let prepared = driver.prepare_warm_runtime(&request).await.unwrap();
+    let (api, object, record) = claim_object(&driver, &prepared.resource).await;
+    let route = prepared.registration.route.clone();
+    let supervisor = format!("{PODS}/{}", record.names().supervisor_pod);
+    state.lock().unwrap().objects.get_mut(&supervisor).unwrap()["spec"]["containers"][0]["command"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|argument| argument != EGRESS_PROBE_ARGUMENT);
+    let sandbox = claiming_sandbox(&request, "logical-dedicated");
+    assert!(
+        driver
+            .claim_warm_object(&sandbox, &api, &object, &record, prepared.registration)
+            .await
+            .is_err()
+    );
+    let state = state.lock().unwrap();
+    assert!(state.activated.is_empty());
+    assert!(state.retired.contains_key(&route));
+}
+
+#[tokio::test]
 async fn dedicated_warm_suspension_deletes_physical_supervisor_before_forgetting_generation() {
     let state = Arc::new(Mutex::new(State::default()));
     let driver = dedicated_fixture(state.clone());

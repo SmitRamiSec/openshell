@@ -107,6 +107,10 @@ pub const BOUNDARY_PAIR_LABEL: &str = "openshell.ai/boundary-pair";
 /// Label distinguishing the two pods in a sandbox generation.
 pub const BOUNDARY_ROLE_LABEL: &str = "openshell.ai/boundary-role";
 
+/// Label on supervisor Pods that run the egress check. The check's policies
+/// select it, so they change nothing for supervisors from an older gateway.
+pub const EGRESS_PROBE_LABEL: &str = "openshell.ai/egress-probe";
+
 const WORKLOAD_ROLE: &str = "workload";
 const SUPERVISOR_ROLE: &str = "supervisor";
 
@@ -303,15 +307,21 @@ pub fn egress_probe_policies(
     supervisor_ingress: &str,
     workload_egress: &str,
 ) -> [NetworkPolicy; 2] {
-    let role = |role| {
+    let select = |labels| {
         Some(LabelSelector {
-            match_labels: Some(role_labels(role)),
+            match_labels: Some(labels),
             ..Default::default()
         })
     };
-    let peer = |name| {
+    let workloads = || select(role_labels(WORKLOAD_ROLE));
+    let supervisors = || {
+        let mut labels = role_labels(SUPERVISOR_ROLE);
+        labels.insert(EGRESS_PROBE_LABEL.to_string(), "true".to_string());
+        select(labels)
+    };
+    let peer = |pod_selector| {
         Some(vec![NetworkPolicyPeer {
-            pod_selector: role(name),
+            pod_selector,
             ..Default::default()
         }])
     };
@@ -337,10 +347,10 @@ pub fn egress_probe_policies(
         policy(
             supervisor_ingress,
             NetworkPolicySpec {
-                pod_selector: role(SUPERVISOR_ROLE),
+                pod_selector: supervisors(),
                 policy_types: Some(vec!["Ingress".to_string()]),
                 ingress: Some(vec![NetworkPolicyIngressRule {
-                    from: peer(WORKLOAD_ROLE),
+                    from: peer(workloads()),
                     ports: ports(&[ALLOWED_PORT, FORBIDDEN_PORT]),
                 }]),
                 ..Default::default()
@@ -349,10 +359,10 @@ pub fn egress_probe_policies(
         policy(
             workload_egress,
             NetworkPolicySpec {
-                pod_selector: role(WORKLOAD_ROLE),
+                pod_selector: workloads(),
                 policy_types: Some(vec!["Egress".to_string()]),
                 egress: Some(vec![NetworkPolicyEgressRule {
-                    to: peer(SUPERVISOR_ROLE),
+                    to: peer(supervisors()),
                     ports: ports(&[ALLOWED_PORT]),
                 }]),
                 ..Default::default()
@@ -948,7 +958,9 @@ mod tests {
             let selector = policy.spec.clone().unwrap().pod_selector.unwrap();
             selector.match_labels.unwrap()
         };
-        assert_eq!(selected(&ingress), role_labels(SUPERVISOR_ROLE));
+        let mut supervisors = role_labels(SUPERVISOR_ROLE);
+        supervisors.insert(EGRESS_PROBE_LABEL.to_string(), "true".to_string());
+        assert_eq!(selected(&ingress), supervisors);
         assert_eq!(selected(&egress), role_labels(WORKLOAD_ROLE));
 
         let ingress = ingress.spec.unwrap();

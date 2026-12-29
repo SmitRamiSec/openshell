@@ -13,7 +13,6 @@ use openshell_ocsf::{
     ActivityId, ConfidenceId, ConfigStateChangeBuilder, DetectionFindingBuilder, FindingInfo,
     SeverityId, StateId, StatusId, ocsf_emit,
 };
-use openshell_sandbox_backend::ConfirmedBoundary;
 use openshell_sandbox_backend::egress_probe::{
     EgressObservation, EgressProbeListener, EgressVerdict,
 };
@@ -30,14 +29,18 @@ const INTERVAL: Duration = Duration::from_millis(100);
 #[error("{}", .0.message())]
 pub struct NetworkPolicyRefused(pub NetworkPolicyRefusal);
 
-/// Check, from the workload's Pod network, that its egress policy blocks a port
-/// of this supervisor. The port is open only during the check.
-pub(crate) async fn require_enforced(
-    boundary: &ConfirmedBoundary,
+/// Check that the workload's egress policy blocks a port of this supervisor.
+/// `observe` tries the ports on `pod_ip` from the workload's Pod network. They
+/// are open only during the check.
+pub(crate) async fn require_enforced<F>(
     pod_ip: IpAddr,
-) -> Result<(), NetworkPolicyRefused> {
+    observe: impl FnMut() -> F,
+) -> Result<(), NetworkPolicyRefused>
+where
+    F: Future<Output = Result<EgressObservation, BackendError>>,
+{
     let outcome = match EgressProbeListener::open(pod_ip).await {
-        Ok(listener) => judge(|| boundary.observe_egress(listener.probe())).await,
+        Ok(_listener) => judge(observe).await,
         Err(error) => {
             warn!("Cannot open the egress probe ports on {pod_ip}: {error}");
             Err(NetworkPolicyRefusal::Unverified)
@@ -69,7 +72,7 @@ where
         Ok(Err(error)) => warn!("Cannot observe workload egress: {error}"),
         Err(_) => warn!("Workload egress was not shown to be blocked in time: {last:?}"),
     }
-    Err(verdict.refusal())
+    Err(last.map_or(NetworkPolicyRefusal::Unverified, EgressObservation::refusal))
 }
 
 fn report(outcome: Result<(), NetworkPolicyRefusal>, pod_ip: IpAddr) {
@@ -175,13 +178,13 @@ mod tests {
         assert_eq!(calls.get(), 1);
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn ports_that_cannot_be_opened_refuse_the_launch() {
-        // A documentation address, which no interface has.
-        assert!(
-            EgressProbeListener::open(IpAddr::from([192, 0, 2, 1]))
-                .await
-                .is_err()
-        );
+    async fn a_launch_is_refused_when_a_port_is_taken() {
+        // No other test uses this loopback address.
+        let pod_ip = IpAddr::from([127, 69, 17, 30]);
+        let _taken = tokio::net::UdpSocket::bind((pod_ip, 5505)).await.unwrap();
+        let outcome = require_enforced(pod_ip, || async { Ok(both(Refused)) }).await;
+        assert_eq!(outcome.unwrap_err().0, NetworkPolicyRefusal::Unverified);
     }
 }

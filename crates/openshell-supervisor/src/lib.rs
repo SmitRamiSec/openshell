@@ -1506,7 +1506,7 @@ pub async fn run_sandbox_instance(
             .map_err(|error| miette::miette!(error.to_string()))?;
         // A replacement that adopts a running workload is not launching one.
         if let Some(pod_ip) = egress_probe_ip.filter(|_| !adopts_running_agent) {
-            egress_policy::require_enforced(&ready, pod_ip).await?;
+            egress_policy::require_enforced(pod_ip, || ready.observe_egress(pod_ip)).await?;
         }
         info!(backend = %backend_name, "Isolation boundary enforcement confirmed");
         Ok::<_, miette::Report>(ready)

@@ -697,12 +697,16 @@ impl KubernetesComputeDriver {
             let Some(pod) = pod.filter(|pod| {
                 pod.metadata.uid.as_deref() == Some(uid)
                     && pod.metadata.deletion_timestamp.is_none()
+                    // An older gateway may have prepared this spare.
+                    && checks_workload_egress(pod)
             }) else {
                 self.warm_supervision()?
                     .cancel_warm_claim(&record.workspace, &registration.route)
                     .await
                     .map_err(KubernetesDriverError::Message)?;
-                return Err(invalid("claimed supervisor Pod was lost or replaced"));
+                return Err(invalid(
+                    "claimed supervisor Pod was lost, was replaced, or predates the egress check",
+                ));
             };
             if let Some(claim) = pod
                 .metadata

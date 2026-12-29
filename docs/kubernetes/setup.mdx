@@ -67,6 +67,11 @@ the reason.
 The check uses TCP and UDP, and either is enough. In a service mesh such as
 Istio, only UDP gives a result, so node firewalls must allow it.
 
+<Warning>
+If a node firewall filters traffic between nodes, allow both ports. If it allows
+5504 and blocks 5505, the check passes even when the CNI enforces nothing.
+</Warning>
+
 The check has limits:
 
 - It runs once per start, so it doesn't notice a later change to the cluster.

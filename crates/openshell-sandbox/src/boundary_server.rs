@@ -3605,10 +3605,10 @@ mod linux {
                     );
                     Response::ProcessEvents { events, lost }
                 }
-                Request::ObserveEgress { probe } => Response::EgressObserved {
-                    observation: self
-                        .process_runtime
-                        .block_on(openshell_sandbox_backend::egress_probe::observe(probe)),
+                Request::ObserveEgress { supervisor_ip } => Response::EgressObserved {
+                    observation: self.process_runtime.block_on(
+                        openshell_sandbox_backend::egress_probe::observe(supervisor_ip),
+                    ),
                 },
                 Request::Signal { process_id, signal } => self.signal(&process_id, signal),
                 Request::Terminate { process_id } => self.terminate(&process_id),

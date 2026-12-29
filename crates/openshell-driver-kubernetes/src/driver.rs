@@ -4019,6 +4019,11 @@ impl KubernetesComputeDriver {
         if let Some(contract) = &self.config.trusted_sidecar {
             contract.validate_supervisor(&stored, &pod).map_err(|reason| KubernetesDriverError::Precondition(format!("admitted supervisor Pod changed the trusted sidecar or supervisor credential isolation: {reason}")))?;
         }
+        if !checks_workload_egress(&stored) {
+            return Err(KubernetesDriverError::Precondition(
+                "admission removed the egress check from the supervisor Pod".to_string(),
+            ));
+        }
         stored
             .metadata
             .uid
@@ -4696,6 +4701,7 @@ impl KubernetesComputeDriver {
                 // it.
                 self.ensure_network_additional_ca_config_map(namespace)
                     .await?;
+                self.ensure_egress_probe_policies(namespace).await?;
                 release_bootstrap_gate(&pods, &names.supervisor_pod).await?;
             }
             GenerationLaunchTarget::Shared { shared, route, .. } => {
@@ -5914,19 +5920,15 @@ impl KubernetesComputeDriver {
                         continue;
                     }
                 }
-                let (supervisor_generation, refusal) = sandbox_runtime_supervisor_generation(
+                match sandbox_runtime_supervisor_generation(
                     &self.client,
                     namespace,
                     &sandbox_id,
                     &object,
                 )
-                .await;
-                if refusal.is_some() {
-                    // No workload is running. Suspending would replace the
-                    // reason with a stop that nobody asked for.
-                    continue;
-                }
-                match supervisor_generation {
+                .await
+                .0
+                {
                     SandboxRuntimeControlAvailability::Available
                     | SandboxRuntimeControlAvailability::Degraded => {}
                     SandboxRuntimeControlAvailability::Unavailable => {
@@ -8276,29 +8278,28 @@ async fn sandbox_runtime_supervisor_generation(
     }
 }
 
+/// Whether this supervisor Pod checks workload egress before it starts the
+/// workload. One from an older gateway does not.
+fn checks_workload_egress(pod: &Pod) -> bool {
+    let containers = pod.spec.iter().flat_map(|spec| &spec.containers);
+    containers
+        .filter(|container| container.name == "supervisor")
+        .flat_map(|container| container.command.iter().flatten())
+        .any(|argument| argument == EGRESS_PROBE_ARGUMENT)
+}
+
 /// Why this supervisor Pod ended without starting the workload, if it refused.
 ///
-/// Only a supervisor that was told to check workload egress reserves these exit
-/// statuses. An older one passes on whatever status the workload ended with.
+/// Only a supervisor that checks workload egress reserves these exit statuses.
+/// An older one passes on whatever status the workload ended with.
 fn supervisor_refusal(pod: &Pod) -> Option<NetworkPolicyRefusal> {
-    const SUPERVISOR: &str = "supervisor";
-    let containers = &pod.spec.as_ref()?.containers;
-    let container = containers.iter().find(|c| c.name == SUPERVISOR)?;
-    if !container
-        .command
-        .as_ref()?
-        .iter()
-        .any(|argument| argument == EGRESS_PROBE_ARGUMENT)
-    {
+    if !checks_workload_egress(pod) {
         return None;
     }
     let statuses = pod.status.as_ref()?.container_statuses.as_ref()?;
-    let state = statuses
-        .iter()
-        .find(|s| s.name == SUPERVISOR)?
-        .state
-        .as_ref()?;
-    NetworkPolicyRefusal::from_exit_status(state.terminated.as_ref()?.exit_code)
+    let supervisor = statuses.iter().find(|s| s.name == "supervisor")?;
+    let ended = supervisor.state.as_ref()?.terminated.as_ref()?;
+    NetworkPolicyRefusal::from_exit_status(ended.exit_code)
 }
 
 async fn sandbox_from_object_with_sandbox_runtime_readiness(
@@ -11183,6 +11184,49 @@ mod tests {
                 *calls.lock().unwrap(),
                 vec!["/api/v1/namespaces/openshell/pods"]
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn admission_cannot_remove_the_egress_check_from_a_supervisor() {
+        use http_body_util::BodyExt as _;
+        for removed in [false, true] {
+            let service = tower::service_fn(
+                move |request: http::Request<kube::client::Body>| async move {
+                    let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                    let mut admitted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    admitted["metadata"]["uid"] = "admitted".into();
+                    if removed {
+                        admitted["spec"]["containers"][0]["command"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|argument| argument != EGRESS_PROBE_ARGUMENT);
+                    }
+                    Ok::<_, std::convert::Infallible>(kube_test_response(
+                        http::StatusCode::CREATED,
+                        admitted,
+                    ))
+                },
+            );
+            let mut driver =
+                KubernetesComputeDriver::new_for_test(KubernetesComputeConfig::default());
+            driver.client = Client::new(service, "openshell");
+            let result = driver
+                .create_sandbox_runtime_supervisor(
+                    "openshell",
+                    &SandboxRuntimeNames::new("demo"),
+                    "demo",
+                    "demo",
+                    OwnerReference::default(),
+                    10001,
+                    10001,
+                    "{}",
+                    "info",
+                    false,
+                    false,
+                )
+                .await;
+            assert_eq!(result.is_err(), removed, "{result:?}");
         }
     }
 
@@ -14428,6 +14472,21 @@ mod tests {
                 assert!(steps.lock().unwrap().is_empty());
             }
         }
+
+        // Without 5505 at the supervisors, open egress would look blocked.
+        let mut narrowed = ingress;
+        let ports = narrowed.spec.as_mut().unwrap().ingress.as_mut().unwrap()[0]
+            .ports
+            .as_mut();
+        ports.unwrap().truncate(2);
+        let steps = vec![(http::Method::GET, INGRESS, found(&narrowed))];
+        let (driver, _, _) = scripted_driver(KubernetesComputeConfig::default(), steps);
+        assert!(
+            driver
+                .ensure_egress_probe_policies("openshell")
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

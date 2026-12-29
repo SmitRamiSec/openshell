@@ -6647,10 +6647,26 @@ impl ComputeRuntime {
         if self.supervisor_sessions.has_session(sandbox_id) {
             return Ok(true);
         }
-        Ok(self
+        let Some(owner) = self
             .supervisor_session_owner_instance_id(sandbox_id)
             .await?
-            .is_some())
+        else {
+            return Ok(false);
+        };
+        // The owner record of a crashed replica stays fresh for a while. During
+        // a start, the sandbox still names the supervisor being replaced, and
+        // that one's record says nothing about the new launch.
+        let sandbox = self
+            .store
+            .get_message::<Sandbox>(sandbox_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(!sandbox.is_some_and(|sandbox| {
+            sandbox.phase() == SandboxPhase::Starting as i32
+                && sandbox
+                    .status
+                    .is_some_and(|status| status.main_process_instance_id == owner)
+        }))
     }
 
     async fn supervisor_session_owner_instance_id(
@@ -19937,6 +19953,55 @@ mod tests {
         assert_eq!(ready.status, "False");
         assert_eq!(ready.reason, "DependenciesNotReady");
         assert_eq!(ready.message, "Supervisor session disconnected");
+    }
+
+    #[tokio::test]
+    async fn a_starting_sandbox_is_not_ready_through_the_supervisor_it_replaces() {
+        for (owner, expected) in [
+            ("previous", SandboxPhase::Starting),
+            ("replacement", SandboxPhase::Ready),
+        ] {
+            let driver = ControlledDriver::new();
+            let mut incoming = ready_driver_sandbox("sb-1", "sandbox-a");
+            incoming.status = Some(make_driver_status(make_driver_condition(
+                "DependenciesNotReady",
+                "starting",
+            )));
+            driver.set_get_outcome(ControlledGetOutcome::Sandbox(Box::new(incoming.clone())));
+            let runtime = test_runtime(driver).await;
+            let mut sandbox = sandbox_record("sb-1", "sandbox-a", SandboxPhase::Starting);
+            let status = sandbox.status.get_or_insert_default();
+            status.main_process_instance_id = "previous".to_string();
+            // The replacement accepts its configuration before it may start.
+            status.configuration_admission =
+                Some(openshell_core::proto::SandboxConfigurationAdmission {
+                    instance_id: "replacement".to_string(),
+                    state: openshell_core::proto::ConfigurationAdmissionState::Accepted as i32,
+                    ..Default::default()
+                });
+            runtime.store.put_message(&sandbox).await.unwrap();
+            SupervisorOwnerIndex::new(runtime.store.clone(), OWNER_TTL)
+                .publish(
+                    "sb-1",
+                    "session",
+                    owner,
+                    1,
+                    "gateway-b",
+                    "http://gateway-b:8080",
+                )
+                .await
+                .unwrap();
+
+            runtime.apply_sandbox_update(incoming).await.unwrap();
+
+            let stored = runtime
+                .store
+                .get_message::<Sandbox>("sb-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.phase(), expected as i32, "{owner}");
+        }
     }
 
     #[tokio::test]

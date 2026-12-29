@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::egress_probe::{EgressObservation, EgressProbe};
+use crate::egress_probe::EgressObservation;
 use openshell_core::SandboxSessionId;
 use openshell_core::policy::{
     FilesystemPolicy, LandlockCompatibility, LandlockPolicy, NetworkMode, NetworkPolicy,
@@ -900,7 +900,7 @@ pub enum Request {
     /// Try the supervisor's egress probe ports once from the workload's
     /// network.
     ObserveEgress {
-        probe: EgressProbe,
+        supervisor_ip: std::net::IpAddr,
     },
 }
 
@@ -1028,9 +1028,9 @@ impl fmt::Debug for Request {
                 .field("after_sequence", after_sequence)
                 .field("wait", wait)
                 .finish(),
-            Self::ObserveEgress { probe } => formatter
+            Self::ObserveEgress { supervisor_ip } => formatter
                 .debug_struct("ObserveEgress")
-                .field("probe", probe)
+                .field("supervisor_ip", supervisor_ip)
                 .finish(),
         }
     }

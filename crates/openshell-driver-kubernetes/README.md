@@ -129,11 +129,13 @@ The driver passes the supervisor Pod's own IP as `--egress-probe-ip`. After
 boundary confirmation, and for a warm runtime after its claim, the supervisor
 opens ports 5504 and 5505 there, over TCP and UDP. The sandbox runtime, which
 shares the workload's Pod network, then tries both ports until the supervisor
-has an answer. Two namespace-wide policies set up the check:
+has an answer. Two namespace-wide policies set up the check. They select only
+supervisors with the label `openshell.ai/egress-probe`, so they change nothing
+for supervisors that an older gateway started:
 
 - `openshell-sandbox-egress-probe` admits both ports at the supervisors in one
-  rule. An answer from 5504 therefore shows that nothing at the supervisor's end
-  blocks 5505.
+  rule. An answer from 5504 therefore shows that this policy does not block 5505
+  either.
 - `openshell-sandbox-egress-probe-workloads` lets workloads reach only 5504.
   Their own egress policy is then all that can block 5505.
 
@@ -157,10 +159,15 @@ apply policies after a Pod starts.
 | `NetworkPolicyUnverified` | 80 | Neither protocol gave a clear answer, or the sandbox runtime predates the check. |
 
 A supervisor image that predates the check rejects the argument and exits, so
-the workload does not start either.
+the workload does not start either. A warm spare that an older gateway prepared
+is not claimed.
 
-A pass shows that the network enforces policies, not that no other policy opens
-egress to addresses outside the cluster. The check does not repeat after launch.
+A pass is evidence for the tested path. It does not show that no other policy
+opens egress to addresses outside the cluster, and it is wrong if something else,
+such as a node firewall, blocks 5505 but not 5504. The driver validates both
+policies right before it releases the Pods, but it does not watch them. Whoever
+can edit them can also open workload egress after the check, which does not
+repeat.
 It covers the Pod's primary IP family and not workload ingress. Shared
 supervisors do not run it, so their sandboxes carry the condition
 `NetworkPolicyVerified=Unknown`.
